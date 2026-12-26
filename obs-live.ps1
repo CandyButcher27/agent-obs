@@ -1,5 +1,5 @@
 #requires -Version 5.1 -PSEdition Desktop
-# obs-live.ps1 [-Project name] [-Session id] [-Follow id] [-Linger 5] [-Keep 30] [-AllRuns] [-Once]      q quits
+# obs-live.ps1 [-Project name] [-Session id] [-Follow id] [-Linger 5] [-Keep 30] [-AllRuns] [-Once]      r refreshes, q quits
 # Live map of one Claude Code session: every agent with its own log around the orchestrator, usage limits and a clock.
 # Reads the logs that Claude Code, Codex and Gemini (agy) already write, and asks `agy usage` for the Gemini limit.
 # Without -Session it moves to the newest session once the shown one has been silent for a minute.
@@ -9,6 +9,7 @@ param(
     [string]$Follow = '',                        # id of a session that is just starting; obs-start.ps1 uses it
     [ValidateRange(1, 100000)][int]$Keep = 30,   # minutes to look back for agents
     [switch]$AllRuns,                            # also Codex and Gemini runs that this session did not start
+    [switch]$Refreshed,                          # set by the r key: tells the waiting first process to start the next one
     [switch]$Once,                               # print one plain frame and stop
     [ValidateRange(70, 400)][int]$Width = 120,   # -Once only; the live view uses the window size
     [int]$Linger = 5,           # seconds that a finished agent stays on the screen
@@ -118,14 +119,14 @@ public static class ObsInput {
         if (shift) keybd_event(0x10, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
     }
 
-    // Waits, but returns early to redraw after a step of a drag. True: q was pressed.
-    public static bool Wait(int ms) {
+    // Waits, but returns early to redraw after a step of a drag. Returns q or r when that key was pressed.
+    public static char Wait(int ms) {
         var clock = System.Diagnostics.Stopwatch.StartNew(); Point p; Rect r; uint n;
         do {
             while (GetNumberOfConsoleInputEvents(input, out n) && n > 0) {
                 Record e;
                 if (!ReadConsoleInput(input, out e, 1, out n)) break;
-                if (e.Type == 1 && e.KeyDown != 0 && (e.Char == 'q' || e.Char == 'Q')) return true;
+                if (e.Type == 1 && e.KeyDown != 0 && (e.Char == 'q' || e.Char == 'Q' || e.Char == 'r' || e.Char == 'R')) return char.ToLower(e.Char);
                 if (e.Type != 2 || dragging || e.Flags != 0 || (e.Buttons & 1) == 0 || e.Row < Console.WindowTop + Console.WindowHeight - 1) continue;
                 window = GetForegroundWindow();
                 var name = new StringBuilder(64); GetClassName(window, name, 64);
@@ -140,13 +141,13 @@ public static class ObsInput {
                 } else if (GetCursorPos(out p) && GetWindowRect(window, out r)) {
                     int height = r.Bottom - r.Top, y = Math.Min(p.Y, r.Bottom - (int)(height * 0.15));   // leaves room for Claude
                     int want = (int)Math.Round((y - from) / (height * 0.047));   // 5% of the window without its title bar
-                    if (want > moved) { moved++; Press(0x28, true); System.Threading.Thread.Sleep(40); return false; }
-                    if (want < moved && Console.WindowHeight >= 14) { moved--; Press(0x26, true); System.Threading.Thread.Sleep(40); return false; }
+                    if (want > moved) { moved++; Press(0x28, true); System.Threading.Thread.Sleep(40); return ' '; }
+                    if (want < moved && Console.WindowHeight >= 14) { moved--; Press(0x26, true); System.Threading.Thread.Sleep(40); return ' '; }
                 }
             }
             System.Threading.Thread.Sleep(20);
         } while (clock.ElapsedMilliseconds < ms);
-        return false;
+        return ' ';
     }
 }
 '@
@@ -969,7 +970,7 @@ function Update-Frame($width, $height, $tick) {
     if ($hiddenTasks) { $status += "   $($script:visibleTasks.Count) background tasks, $hiddenTasks not shown" }
     if ($hiddenServers) { $status += "   $($script:visibleServers.Count) connectors, $hiddenServers not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
-    $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  q quits" } else { 'q quits' }
+    $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  r refresh  q quits" } else { 'r refresh  q quits' }
     $timers = if ($script:mainFile) { "worked $(Format-Minutes $script:worked)" } else { '' }
     $timersAt = $width - $keys.Length - 8 - $minus.Length - $plus.Length - $timers.Length
     Set-Text 0 ($height - 1) $status $White $width
@@ -1025,10 +1026,25 @@ try {
         [Console]::Write($out.ToString())
         $tick++
         # Fast frames only while a message travels, to keep CPU use low.
-        if ([ObsInput]::Wait($(if (@($script:slots | Where-Object { $_ -and $_.Pulse }).Count) { 100 } else { 500 }))) { break }
+        $key = [ObsInput]::Wait($(if (@($script:slots | Where-Object { $_ -and $_.Pulse }).Count) { 100 } else { 500 }))
+        if ($key -ne ' ') { break }
     }
 } finally {
     [Console]::Write("$Esc[0m$Esc[?25h$Esc[?1049l")
     [Console]::OutputEncoding = $oldEncoding
     [ObsInput]::Stop()
+}
+# r: a new process, so that changed files are used too; loaded C# types cannot be replaced. Only the first process waits, however often r is pressed.
+if ($key -eq 'r') {
+    if ($Refreshed) { exit 10 }
+    do {
+        Update-Follow   # /resume may have moved the view to another session
+        $again = @(foreach ($p in $PSBoundParameters.GetEnumerator()) {
+            if ($p.Key -eq 'Follow' -or "$($p.Value)" -in '', 'False') { continue }
+            "-$($p.Key)"; if ($p.Value -isnot [switch]) { "$($p.Value)" }
+        })
+        if ($Follow) { $again += '-Follow', $Follow }
+        powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @again -Refreshed
+    } while ($LASTEXITCODE -eq 10)
+    exit $LASTEXITCODE
 }
