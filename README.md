@@ -115,7 +115,7 @@ Claude decides when to start agents and does small tasks alone. Ask for subagent
 | `obs statusline` | nothing; it turns on the [status line](#status-line) |
 | `obs uninstall` | nothing; see [Uninstall](#uninstall) |
 
-When you close Claude, the live view closes with it, and so does the tab. To go on later, run `claude --continue` in the same folder. Press `r` in the live view to refresh it, for example after an update; Claude keeps running. Press `q` there to close only the live view. Click a pane, or press Alt and an arrow key, to move between the two.
+When you close Claude, the live view closes with it, and so does the tab. To go on later, run `claude --continue` in the same folder. Click `[r refresh]` at the bottom right of the live view to refresh it, for example after an update; Claude keeps running. Click `[q quit]` to close only the live view. The keys `r` and `q` do the same, but only while the live view has the keyboard: press Alt+Up first, and Alt+Down to go back to Claude. Click a pane, or press Alt and an arrow key, to move between the two.
 
 To resize the panes, drag the last row of the live view, marked `drag ↕`, up or down. Or hold Alt+Shift and press the up or down arrow. The line moves in steps of 5%, and both panes adapt to their new size. The red line itself does not react to the mouse, because Windows Terminal does not support that yet. To select text in the live view, hold Shift while you drag.
 

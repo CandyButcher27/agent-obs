@@ -88,7 +88,7 @@ public static class ObsInput {
     [StructLayout(LayoutKind.Explicit, Size = 20)] struct Record {
         [FieldOffset(0)] public ushort Type;
         [FieldOffset(4)] public int KeyDown; [FieldOffset(14)] public char Char;
-        [FieldOffset(6)] public short Row; [FieldOffset(8)] public uint Buttons; [FieldOffset(16)] public uint Flags;
+        [FieldOffset(4)] public short Column; [FieldOffset(6)] public short Row; [FieldOffset(8)] public uint Buttons; [FieldOffset(16)] public uint Flags;
     }
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
@@ -104,6 +104,7 @@ public static class ObsInput {
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 
+    public static int Right;   // width of the drawn line; the last row ends with "[r refresh]  [q quit]"
     static IntPtr input, window; static uint oldMode; static bool dragging; static int from, moved;
 
     public static void Start(bool mouse) {
@@ -119,7 +120,13 @@ public static class ObsInput {
         if (shift) keybd_event(0x10, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
     }
 
-    // Waits, but returns early to redraw after a step of a drag. Returns q or r when that key was pressed.
+    static bool InTerminal() {
+        window = GetForegroundWindow();
+        var name = new StringBuilder(64); GetClassName(window, name, 64);
+        return name.ToString() == "CASCADIA_HOSTING_WINDOW_CLASS";
+    }
+
+    // Waits, but returns early to redraw after a step of a drag. Returns q or r when that key was pressed or clicked.
     public static char Wait(int ms) {
         var clock = System.Diagnostics.Stopwatch.StartNew(); Point p; Rect r; uint n;
         do {
@@ -128,9 +135,14 @@ public static class ObsInput {
                 if (!ReadConsoleInput(input, out e, 1, out n)) break;
                 if (e.Type == 1 && e.KeyDown != 0 && (e.Char == 'q' || e.Char == 'Q' || e.Char == 'r' || e.Char == 'R')) return char.ToLower(e.Char);
                 if (e.Type != 2 || dragging || e.Flags != 0 || (e.Buttons & 1) == 0 || e.Row < Console.WindowTop + Console.WindowHeight - 1) continue;
-                window = GetForegroundWindow();
-                var name = new StringBuilder(64); GetClassName(window, name, 64);
-                if (name.ToString() != "CASCADIA_HOSTING_WINDOW_CLASS" || !GetCursorPos(out p)) continue;
+                int left = Right - e.Column;
+                char button = left > 0 && left <= 8 ? 'q' : left > 10 && left <= 21 ? 'r' : ' ';
+                if (button != ' ') {
+                    for (int i = 0; i < 50 && (GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0); i++) System.Threading.Thread.Sleep(20);
+                    if (button == 'r' && InTerminal()) Press(0x28, false);   // the click moved the keyboard here: back to Claude
+                    return button;
+                }
+                if (!InTerminal() || !GetCursorPos(out p)) continue;
                 dragging = true; from = p.Y; moved = 0;
             }
             if (dragging) {
@@ -1006,7 +1018,7 @@ function Update-Frame($width, $height, $tick) {
     if ($hiddenTasks) { $status += "   $($script:visibleTasks.Count) background tasks, $hiddenTasks not shown" }
     if ($hiddenServers) { $status += "   $($script:visibleServers.Count) connectors, $hiddenServers not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
-    $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  r refresh  q quits" } else { 'r refresh  q quits' }
+    $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  [r refresh]  [q quit]" } else { '[r refresh]  [q quit]' }
     $timers = if ($script:mainFile) { "worked $(Format-Minutes $script:worked)" } else { '' }
     $context = if ($script:main.Context) { "context $(Format-Count $script:main.Context)   " } else { '' }
     $timersAt = $width - $keys.Length - 8 - $minus.Length - $plus.Length - $timers.Length
@@ -1017,6 +1029,7 @@ function Update-Frame($width, $height, $tick) {
     Set-Text ($width - $keys.Length - 5 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
     Set-Text ($width - $keys.Length - 4 - $minus.Length) ($height - 1) $minus $Red $minus.Length
     Set-Text ($width - $keys.Length) ($height - 1) $keys $Dim $keys.Length
+    Set-Text ($width - 21) ($height - 1) '[r refresh]  [q quit]' $Cyan 21
 }
 
 # ---------- run ----------
@@ -1056,6 +1069,7 @@ try {
         }
         $w = [Console]::WindowWidth - 1; $h = [Console]::WindowHeight
         if ("$w $h" -ne $size) { $size = "$w $h"; $shown = @{}; [Console]::Write("$Esc[0m$Esc[2J") }
+        [ObsInput]::Right = $w
         Update-Frame $w $h $tick
         $out = New-Object Text.StringBuilder
         for ($y = 0; $y -lt $h; $y++) {
