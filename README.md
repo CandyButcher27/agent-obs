@@ -4,19 +4,33 @@
 
 `obs` opens one Windows Terminal window. You type to Claude Code in the lower pane. The upper pane shows every agent that Claude starts, each with its own live log.
 
-![Live view: five agents with their logs around the orchestrator, a clock and usage limits](docs/live-view.png)
+![The live view with three Claude agents and one Codex agent at work around the orchestrator](docs/live-view.png)
 
-<sub>The upper pane, drawn from sample data.</sub>
+<sub>A real run: Claude and Codex agents work on a small demo project. This is the upper pane.</sub>
 
 ## What you get
 
 - **A box for each agent:** role, task, tool calls, code changes, errors, time, output tokens
 - **Usage left** in your 5-hour and weekly limits
 - **Cost** of the session at Claude API prices
+- **Lines changed** by all agents together, as `+71 -10`
 - **Codex and Gemini** (`agy`) runs too, when Claude starts them from its shell
 - **A report** on success rate, latency, retries, tools, tokens and cost for any number of days
 
-It is plain PowerShell. It reads the log files that these tools already write, so your agents run exactly as before.
+It is plain PowerShell, with nothing to compile and no packages to install.
+
+## How it works
+
+```
+ you ──► Claude Code ──► starts agents: Claude, Codex, Gemini
+              │                    │
+              └──── log files ─────┘
+                        │  read about once a second
+                        ▼
+                    live view
+```
+
+Claude Code, Codex and `agy` already write a log for every session. The live view only reads those logs, so your agents run exactly as before. No hooks, no proxy.
 
 ## Requirements
 
@@ -59,6 +73,7 @@ Claude decides when to start agents and does small tasks alone. Ask for subagent
 | `obs C:\my\project` | the same, for that folder |
 | `obs watch` | only the live view, for the most recently active session |
 | `obs watch -Project name` | the same, for one project |
+| `obs watch -Linger 60` | the same, but finished agents stay for 60 seconds, not 5 |
 | `obs watch -AllRuns` | also Codex and Gemini runs that this session did not start |
 | `obs report -Days 7` | the report |
 
@@ -72,13 +87,18 @@ Press `q` in the live view to close it. Click a pane, or press Alt and an arrow 
 | `⠋` `✓` `✗` `○` | working, done, failed, silent for more than 10 minutes |
 | `↓ 7.2k` | output tokens |
 | Green and red lines | code added and removed |
-| Moving dot | a message on its way |
+| `+71 -10` | lines that agents added and removed in this session |
+| Moving dot | a message between the orchestrator and an agent |
 
 Boxes shrink as more agents start. The smallest ones show only the name, time and task.
 
-An agent leaves the screen 5 seconds after it is done. `obs watch -Linger 60` keeps it for 60 seconds. A failed agent stays until your next message to Claude. If you stop Claude, an agent that then writes nothing for a minute leaves too.
+When an agent ends:
 
-The view follows `/resume` and `/clear` in the Claude pane.
+- **Done:** its box leaves after 5 seconds. Its result is in the Claude pane.
+- **Failed:** its box stays until your next message to Claude. This includes Codex and Gemini runs that stop without an answer, for example when the quota is used up.
+- **You stopped Claude:** an agent that then writes nothing for a minute leaves too.
+
+If you use `/resume` in the Claude pane, the live view moves to that session.
 
 ## Show Claude usage limits
 
@@ -120,7 +140,7 @@ Codex limits come from its latest log, Gemini limits from `agy usage`. Neither n
 - The log formats are not documented and can change with any update of these tools.
 - "Completed" means that a run ended normally, not that its answer was right.
 - Codex and Gemini logs do not name the Claude session that started them. A run is matched to a shell command that names `codex`, `agy` or `agents.sh` at most 2 minutes earlier.
-- A code change is shown from its first to its last changed line, so equal lines in between can show as removed and added.
+- `+` and `-` add up every edit, so they can differ from `git diff`. Changes made by shell commands or by Gemini are not counted, and a file that is written again in full counts as all new. Equal lines in the middle of one edit count as removed and added.
 - Cost and call totals can be too low for very long sessions. The live view reads only the last 8 MB of each log.
 - Cost uses Claude API prices from 2026-12-26, listed in `quota.ps1`. It is not your subscription bill.
 - In a very small window, some agents may not fit. The bottom line then says how many are not shown.
