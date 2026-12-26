@@ -4,7 +4,7 @@
 
 **See what every AI agent is doing while you talk to Claude Code.**
 
-`obs` opens one Windows Terminal window. You type to Claude Code in the lower pane. The upper pane shows every agent that Claude starts, each with its own live log.
+`obs` opens one Windows Terminal window. Run it again and the next session becomes a new tab there. You type to Claude Code in the lower pane. The upper pane shows every agent that Claude starts, each with its own live log.
 
 ![Five agents around the orchestrator in the upper pane, Claude Code with the status line in the lower pane](docs/live-view.png)
 
@@ -113,6 +113,8 @@ Claude decides when to start agents and does small tasks alone. Ask for subagent
 
 Press `q` in the live view to close it. Click a pane, or press Alt and an arrow key, to move between the two.
 
+Every `obs` command opens a tab in the same window. Press Ctrl+Tab for the next tab, or Ctrl+Alt and a number for a certain one. Drag a tab out to give it its own window.
+
 ## Read the screen
 
 | Sign | Meaning |
@@ -216,7 +218,7 @@ node test_statusline.js
 |---|---|
 | `get.ps1`, `install.ps1` | download, install, uninstall |
 | `package.json`, `bucket/` | the npm and Scoop packages |
-| `obs-start.ps1` | lets you choose a folder and opens the window with both panes |
+| `obs-start.ps1` | lets you choose a folder and opens the tab with both panes |
 | `obs-live.ps1` | the live view |
 | `obs.ps1` | the report |
 | `quota.ps1`, `prices.json` | usage limits and API prices |

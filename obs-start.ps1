@@ -1,4 +1,4 @@
-# obs-start.ps1 [folder]: one window with the live view on top and Claude Code below, both on the same new session.
+# obs-start.ps1 [folder]: one tab in the obs window, with the live view on top and Claude Code below, both on the same new session.
 # Without a folder, outside a project, it becomes a normal PowerShell prompt with one extra command, "open".
 param([string]$Folder = '', [switch]$Choose)
 
@@ -28,7 +28,7 @@ function Open-Workspace([string]$path) {
     if ($env:TERM -eq 'dumb') { Remove-Item Env:TERM }
     # "obs" and "obs claude" are the look that install.ps1 adds. Without it, wt uses the default profile.
     # In a wt command line, ";" starts the next pane.
-    Start-Process wt -ArgumentList ("-w new --maximized -p obs -d `"$path`" --title obs powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\obs-live.ps1`" -Follow $id " +
+    Start-Process wt -ArgumentList ("-w obs --maximized -p obs -d `"$path`" --title obs powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\obs-live.ps1`" -Follow $id " +
         "; split-pane -H -p `"obs claude`" --size 0.48 -d `"$path`" claude --session-id $id")
 }
 
