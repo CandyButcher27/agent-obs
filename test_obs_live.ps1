@@ -177,5 +177,44 @@ try {
         Update-Tasks
         if ($task.State -ne $case.Value -or $task.Output -ne 'progress') { throw 'finished task changed' }
     }
+    # MCP servers: one box each, with the action but not its input.
+    foreach ($case in @('mcp__claude_ai_Gmail__search_threads', 'Gmail', 'search threads'), @('mcp__claude-in-chrome__navigate', 'Chrome', 'navigate'),
+        @('mcp__01234567-89ab-4cde-8f01-23456789abcd__get_file', '01234567', 'get file'), @('mcp__plugin_claude-platform_docs__get_doc', 'claude-platform docs', 'get doc')) {
+        $mcp = Split-McpName $case[0]
+        if ($mcp.Server -ne $case[1] -or $mcp.Action -ne $case[2]) { throw "wrong name for $($case[0]): $($mcp.Server), $($mcp.Action)" }
+    }
+    if (Split-McpName 'Bash') { throw 'took a normal tool for an MCP server' }
+    function Result($s, $id, $bad) { @{ type = 'user'; timestamp = $s; message = @{ content = @(@{ type = 'tool_result'; tool_use_id = $id; is_error = $bad; content = 'text' }) } } }
+    function Screen($high) { Update-Frame 120 $high 0; (0..($high - 1) | ForEach-Object { $script:canvas.Plain($_) }) -join "`n" }
+    Reset-View
+    $script:mainFile = Get-Item "$root\claude\C--demo-shop\s1.jsonl"
+    $script:main = New-Reader "$root\mcp.jsonl"
+    $worker = @{ Name = 'claude-1'; Kind = 'claude'; State = 'running'; Log = New-Reader "$root\mcp-sub.jsonl" }
+    $t0 = [datetime]::UtcNow.AddSeconds(-30)
+    Save $script:main.Path @((Use 0 'g1' 'mcp__claude_ai_Gmail__search_threads' @{ query = 'secret-query' }), (Result (At 4) 'g1' $false),
+        (Use 5 'g2' 'mcp__claude_ai_Gmail__get_thread' @{}), (Use 6 'c1' 'mcp__claude-in-chrome__navigate' @{}), (Result (At 8) 'c1' $true))
+    Save $worker.Log.Path @((Use 7 'w1' 'mcp__scrappy__fetch' @{ url = 'https://example.com' }), (Use 7 'w2' 'mcp__scrappy__fetch' @{ url = 'https://example.com' }))
+    Read-ClaudeLines $script:main $null
+    Read-ClaudeLines $worker.Log $worker
+    Update-Servers
+    $boxes = Screen 24
+    foreach ($want in "$($Thick.Icon) Gmail ", "$($Thick.Icon) Chrome ", "$($Thick.Icon) scrappy .+ claude-1 ", 'get thread  0m 2\ds', 'failed navigate  0m 02s', '1 call  1 error', '2 calls  2 running') {
+        if ($boxes -notmatch $want) { throw "missing in the server boxes: $want`n$boxes" }
+    }
+    if (($boxes -split "`n" | Where-Object { $_.Contains($Thick.V) }) -match 'secret-query') { throw "a server box shows the input`n$boxes" }
+    if ($script:main.Doing -ne 'Chrome: navigate') { throw "raw tool name: $($script:main.Doing)" }
+    # Background commands keep their place, servers are counted.
+    $script:visibleTasks = @(1..11 | ForEach-Object { $few[0] })
+    $boxes = Screen 24
+    if ([regex]::Matches($boxes, '>_ job4 ').Count -ne 11 -or $boxes -notmatch '3 connectors, 2 not shown') { throw "wrong order of boxes`n$boxes" }
+    $script:visibleTasks = @()
+    if ((Screen 14) -notmatch '3 connectors, 3 not shown') { throw 'low window lost the servers without a word' }
+    # A stop or the end of an agent also ends a call that never got its result.
+    $script:stopped = [datetime]::UtcNow; $worker.State = 'done'
+    Update-Servers
+    if ($script:servers.Gmail.Last.State -ne 'stopped' -or @($script:servers.Values | Where-Object { $_.Open.Count }).Count) { throw 'a stopped call still runs' }
+    foreach ($server in $script:servers.Values) { $server.Last.End = [datetime]::UtcNow.AddSeconds(-61) }
+    Update-Servers
+    if ($script:visibleServers.Count) { throw 'servers stay longer than a minute' }
     'ok'
 } finally { if (-not $KeepIn -and (Test-Path $root)) { Remove-Item -Recurse -Force $root } }

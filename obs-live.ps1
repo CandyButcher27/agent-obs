@@ -157,7 +157,7 @@ $json.RecursionLimit = 1000
 . "$PSScriptRoot\quota.ps1"
 
 $Esc = [string][char]27
-$Cyan = 117; $Dim = 240; $Grey = 247; $Green = 114; $Yellow = 221; $Red = 203; $White = 255
+$Cyan = 117; $Dim = 240; $Grey = 247; $Green = 114; $Yellow = 221; $Blue = 75; $Red = 203; $White = 255
 $Added = 157 + 256 * 22; $Removed = 217 + 256 * 52   # text color + 256 * background color
 # One color per kind of agent: bright while it works, darker afterwards.
 $Bright = @{ claude = 216; codex = 114; gemini = 141 }
@@ -169,6 +169,8 @@ $G = @{ H = [char]0x2500; V = [char]0x2502; TL = [char]0x250C; TR = [char]0x2510
     Out = [char]0x2514; Down = [char]0x2193; Prompt = [char]0x276F }
 # Double lines: a background command, not an agent.
 $Double = @{ H = [char]0x2550; V = [char]0x2551; TL = [char]0x2554; TR = [char]0x2557; BL = [char]0x255A; BR = [char]0x255D }
+# Thick lines: an MCP server or connector.
+$Thick = @{ H = [char]0x2501; V = [char]0x2503; TL = [char]0x250F; TR = [char]0x2513; BL = [char]0x2517; BR = [char]0x251B; Icon = [char]0x21C4 }
 $Spin = 0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F | ForEach-Object { [char]$_ }
 
 # ---------- reading ----------
@@ -271,6 +273,32 @@ function Get-CallDetail($in) {
 
 function Find-Worker($id) { foreach ($w in $script:workers.Values) { if ($w.Id -eq $id -or $w.Name -eq $id) { return $w } } }
 
+# "mcp__claude_ai_Gmail__search_threads" is server "Gmail", action "search threads".
+function Split-McpName([string]$name) {
+    if ($name -notmatch '^mcp__(.+?)__(.+)$') { return }
+    $server = $Matches[1]; $action = $Matches[2] -replace '[_-]+', ' '
+    $server = if ($server -eq 'claude-in-chrome') { 'Chrome' }
+        elseif ($server -match '^([0-9a-f]{8})-[0-9a-f]{4}-') { $Matches[1] }   # some connectors have only an id
+        else { $server -replace '^(claude_ai|plugin)_', '' -replace '_', ' ' }
+    @{ Server = $server; Action = $action }
+}
+
+function Start-McpCall($id, $mcp, $time, $worker) {
+    if (-not $script:servers.Contains($mcp.Server)) { $script:servers[$mcp.Server] = @{ Name = $mcp.Server; Calls = 0; Errors = 0; Open = @{}; Last = $null } }
+    $server = $script:servers[$mcp.Server]
+    $server.Calls++
+    $server.Open[$id] = @{ Action = $mcp.Action; Start = $time; End = $null; State = 'running'; Worker = $worker }
+}
+
+function Stop-McpCall($server, $id, $time, $state) {
+    $call = $server.Open[$id]
+    if (-not $call) { return }
+    $server.Open.Remove($id)
+    $call.State = $state; $call.End = $time
+    if ($state -eq 'failed') { $server.Errors++ }
+    if (-not $server.Last -or $time -ge $server.Last.End) { $server.Last = $call }
+}
+
 function Set-TaskNotice($id) {
     $task = $script:tasks[$id]
     $notice = $script:notices[$id]
@@ -311,6 +339,8 @@ function Read-ClaudeLines($log, $worker) {
                 }
             }
             $bad = $line.Contains('"is_error":true')
+            $mcp = Split-McpName $call['name']
+            if ($mcp) { Stop-McpCall $script:servers[$mcp.Server] $id $time $(if ($bad) { 'failed' } else { 'done' }) }
             if (-not $bad -and $call['name'] -eq 'Edit') { Add-Diff $log @(Get-Diff $call['input']['old_string'] $call['input']['new_string']); continue }
             if (-not $bad -and $call['name'] -eq 'Write') {
                 $n = @(([string]$call['input']['content']).TrimEnd() -split '\n').Count
@@ -345,7 +375,12 @@ function Read-ClaudeLines($log, $worker) {
             if ($b['type'] -ne 'tool_use') { continue }
             $in = $b['input']
             if (-not $worker -and $b['name'] -in 'Bash', 'PowerShell') { $b['start'] = $time }
-            if ($b['name'] -ne 'SubagentHandback') { $log.Calls[$b['id']] = $b; Add-Call $log $b['name'] (Get-CallDetail $in) }
+            if ($b['name'] -ne 'SubagentHandback') {
+                $log.Calls[$b['id']] = $b
+                $mcp = Split-McpName $b['name']
+                if ($mcp) { Start-McpCall $b['id'] $mcp $time $worker }
+                Add-Call $log $(if ($mcp) { "$($mcp.Server): $($mcp.Action)" } else { $b['name'] }) (Get-CallDetail $in)
+            }
             foreach ($k in @{ codex = '\bcodex\b|agents\.sh'; gemini = '\bagy\b|agents\.sh' }.GetEnumerator()) {
                 if ($in['command'] -match $k.Value) { [void]$script:launches.Add(@{ Kind = $k.Key; Time = $time }) }
             }
@@ -556,12 +591,30 @@ function Update-Slots {
     $script:slots = $old + @($order | Where-Object { $_.Name -in $fit -and $_.Name -notin $names })
 }
 
+function Get-ClaudeStart {
+    if (-not $script:claudeFile) { return }
+    $proc = Get-Process -Id ([IO.Path]::GetFileNameWithoutExtension($script:claudeFile)) -ErrorAction Ignore
+    if ($proc.StartTime) { $proc.StartTime.ToUniversalTime() }
+}
+
+# A server stays for a minute after its last call, because most calls take only seconds.
+function Update-Servers {
+    $started = Get-ClaudeStart
+    foreach ($server in $script:servers.Values) {
+        foreach ($id in @($server.Open.Keys)) {
+            $call = $server.Open[$id]
+            # A stop or a crash can leave a call without a result.
+            $alive = if ($call.Worker) { (Get-State $call.Worker) -eq 'running' } else { -not $script:main.Idle -and $call.Start -ge $script:stopped }
+            if (-not $alive -or ($started -and $call.Start -lt $started)) { Stop-McpCall $server $id $call.Start 'stopped' }
+        }
+    }
+    $limit = [datetime]::UtcNow.AddSeconds(-[math]::Max(60, $Linger))
+    $script:visibleServers = @($script:servers.Values | Where-Object { $_.Open.Count -or $_.Last.End -ge $limit })
+}
+
 function Update-Tasks {
     $now = [datetime]::UtcNow
-    $started = if ($script:claudeFile) {
-        $proc = Get-Process -Id ([IO.Path]::GetFileNameWithoutExtension($script:claudeFile)) -ErrorAction Ignore
-        if ($proc.StartTime) { $proc.StartTime.ToUniversalTime() }
-    }
+    $started = Get-ClaudeStart
     $outputs = @{}
     foreach ($task in $script:tasks.Values) {
         if (-not $task.Final -and ($now - $task.ReadAt).TotalSeconds -ge 1) {
@@ -594,6 +647,7 @@ function Update-All {
     Read-ClaudeLines $script:main $null
     foreach ($w in @($script:workers.Values)) { Update-Worker $w }
     if ($script:tasks.Count) { Update-Tasks }
+    if ($script:servers.Count) { Update-Servers }
     $working = -not $script:main.Idle
     foreach ($w in $script:workers.Values) {
         if ($w.Kind -eq 'claude' -and (Get-State $w) -eq 'running') { $working = $true; break }
@@ -610,6 +664,7 @@ function Reset-View {
     $script:notices = @{}; $script:launches = New-Object Collections.ArrayList; $script:loaded = $false
     $script:mainFile = $null; $script:main = New-Reader ''; $script:projectName = ''; $script:prompt = ''
     $script:tasks = @{}; $script:visibleTasks = @()
+    $script:servers = [ordered]@{}; $script:visibleServers = @()
     $script:active = New-Object 'Collections.Generic.SortedSet[long]'; $script:worked = [timespan]::Zero
     $script:prompts = New-Object 'Collections.Generic.HashSet[long]'
 }
@@ -778,6 +833,25 @@ function Show-TaskBox($task, $x, $y, $width, $height, $tick) {
     Set-Text ($x + 2) ($y + $height - 2) $age $color ($width - 4)
 }
 
+function Show-ServerBox($server, $x, $y, $width, $height, $tick) {
+    $call = if ($server.Open.Count) { $server.Open.Values | Sort-Object { $_.Start } -Descending | Select-Object -First 1 } else { $server.Last }
+    $mark, $color, $tone, $note = switch ($call.State) {
+        'running' { $Spin[$tick % $Spin.Count], $Blue, $Blue, '' }
+        'failed' { $G.Bad, $Red, $Red, 'failed ' }
+        'stopped' { $G.Pause, $Dim, $Dim, 'stopped ' }
+        default { $G.Ok, $Green, $Blue, '' }
+    }
+    Show-Border $x $y $width $height $Thick.Icon $server.Name $(if ($call.Worker) { $call.Worker.Name }) $tone $Thick
+    $end = if ($call.End) { $call.End } else { [datetime]::UtcNow }
+    # Only the name of the action: its input can be private, such as a mail search.
+    Set-Text ($x + 2) ($y + 1) "$mark $note$($call.Action)  $(Format-Age ($end - $call.Start))" $color ($width - 4)
+    if ($height -lt 4) { return }
+    $sums = "$($server.Calls) call$(if ($server.Calls -ne 1) { 's' })"
+    if ($server.Open.Count -gt 1) { $sums += "  $($server.Open.Count) running" }
+    if ($server.Errors) { $sums += "  $($server.Errors) error$(if ($server.Errors -ne 1) { 's' })" }
+    Set-Text ($x + 2) ($y + $height - 2) $sums $Grey ($width - 4)
+}
+
 # One row for each task, for a window too low for boxes.
 function Show-Tasks($width, $y, $count, $tick) {
     $now = [datetime]::UtcNow
@@ -806,30 +880,33 @@ function Update-Frame($width, $height, $tick) {
     $script:canvas = New-Object ObsScreen $width, $height
     if ($width -lt 70 -or $height -lt 12) { Set-Text 0 0 'Make the window at least 71 x 12.' $White $width; return }
 
-    $hiddenTasks = 0
+    $hiddenTasks = $hiddenServers = 0
     $areaH = $height - $(if ($script:inStatusLine) { 2 } else { 3 })
-    if ($script:visibleTasks.Count) {
-        # More tasks: more boxes next to each other first, then more and lower rows. Agents keep about half of the height.
-        $count = $script:visibleTasks.Count
+    $items = @($script:visibleTasks) + @($script:visibleServers)   # tasks first: they keep their place when space runs out
+    if ($items.Count) {
+        # More items: more boxes next to each other first, then more and lower rows. Agents keep about half of the height.
+        $count = $items.Count; $taskCount = $script:visibleTasks.Count
         $free = [math]::Min($areaH - 9, [math]::Max(6, [math]::Floor($areaH / 2)))
         if ($free -ge 3) {
             $most = [math]::Floor($width / 28)
             $rows = [math]::Min([math]::Ceiling($count / $most), [math]::Floor($free / 3))
-            $boxH = [math]::Min(6, [math]::Floor($free / $rows))
+            $boxH = [math]::Min($(if ($taskCount) { 6 } else { 4 }), [math]::Floor($free / $rows))
             $fit = [math]::Min($count, $rows * $most)
             $columns = [math]::Ceiling($fit / $rows)
             $areaH -= $rows * $boxH
             for ($i = 0; $i -lt $fit; $i++) {
                 $row = [math]::Floor($i / $columns)
                 $boxW = [math]::Floor($width / [math]::Min($columns, $fit - $row * $columns))   # a shorter last row gets wider boxes
-                Show-TaskBox $script:visibleTasks[$i] (($i % $columns) * $boxW) ($areaH + 1 + $row * $boxH) $boxW $boxH $tick
+                $boxX = ($i % $columns) * $boxW; $boxY = $areaH + 1 + $row * $boxH
+                if ($i -lt $taskCount) { Show-TaskBox $items[$i] $boxX $boxY $boxW $boxH $tick } else { Show-ServerBox $items[$i] $boxX $boxY $boxW $boxH $tick }
             }
         } else {
-            $fit = [math]::Min($free, $count)
+            $fit = [math]::Min($free, $taskCount)
             $areaH -= $fit
             if ($fit) { Show-Tasks $width ($areaH + 1) $fit $tick }
         }
-        $hiddenTasks = $count - $fit
+        $hiddenTasks = [math]::Max(0, $taskCount - $fit)
+        $hiddenServers = $count - $fit - $hiddenTasks
     }
     $middle = if ($width -ge 100) { 36 } else { 0 }
     $sideW = [math]::Floor(($width - $middle) / 2)
@@ -890,6 +967,7 @@ function Update-Frame($width, $height, $tick) {
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     if ($hiddenTasks) { $status += "   $($script:visibleTasks.Count) background tasks, $hiddenTasks not shown" }
+    if ($hiddenServers) { $status += "   $($script:visibleServers.Count) connectors, $hiddenServers not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
     $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  q quits" } else { 'q quits' }
     $timers = if ($script:mainFile) { "worked $(Format-Minutes $script:worked)" } else { '' }
@@ -912,6 +990,7 @@ $script:quotas = @(Get-Quotas $CodexRoot)
 if ($first) { Open-Session $first }
 Update-Follow
 if ($script:claudeFile -and $script:tasks.Count) { Update-Tasks }
+if ($script:claudeFile -and $script:servers.Count) { Update-Servers }
 
 if ($Once) {
     Update-Frame $Width $Height 0
