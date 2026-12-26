@@ -204,7 +204,8 @@ function Read-ClaudeLines($log, $worker) {
             $text = if ($content -is [string]) { $content } else { ($content | ForEach-Object { $_['text'] }) -join ' ' }
             if ($text -match '^\s*<') { continue }
             $log.Idle = $text.StartsWith('[Request interrupted')
-            $script:prompt = Format-Text $text
+            $script:cleared = $time
+            if ($log.Idle) { $script:stopped = $time } else { $script:prompt = Format-Text $text }
             Add-Event $time 'you' 'orchestrator' $text 'msg' $null $false
             continue
         }
@@ -385,25 +386,25 @@ function Update-Worker($w) {
 
 function Get-State($w) {
     if ($w.State -eq 'running' -and $w.Log.Last -and ([datetime]::UtcNow - $w.Log.Last).TotalMinutes -gt 10) { return 'quiet' }
+    # A stopped agent may write nothing about it. One that still works writes again and comes back.
+    if ($w.State -eq 'running' -and $w.Log.Last -lt $script:stopped -and ([datetime]::UtcNow - $script:stopped).TotalSeconds -gt 60) { return 'quiet' }
     $w.State
 }
 
+# Your next message, or a stop, clears the agents that ended before it.
+function Get-Visible {
+    $script:workers.Values | Where-Object { (Get-State $_) -eq 'running' -or -not $_.Log.Last -or $_.Log.Last -ge $script:cleared }
+}
+
 function Update-Slots {
-    $all = @($script:workers.Values)
+    $all = @(Get-Visible)
     $order = @($all | Where-Object { (Get-State $_) -eq 'running' } | Sort-Object { $_.Start }) +
              @($all | Where-Object { (Get-State $_) -ne 'running' } | Sort-Object { $_.Log.Last } -Descending)
-    for ($i = $script:room; $i -lt 10; $i++) { $script:slots[$i] = $null }
-    foreach ($w in $order) {
-        if (@($script:slots | Where-Object { $_ -and $_.Name -eq $w.Name }).Count) { continue }
-        $free = -1
-        for ($i = 0; $i -lt $script:room; $i++) { if (-not $script:slots[$i]) { $free = $i; break } }
-        # Only a working agent may push out one that is done, so the others keep their place.
-        if ($free -lt 0 -and (Get-State $w) -eq 'running') {
-            $old = 0..($script:room - 1) | Where-Object { (Get-State $script:slots[$_]) -ne 'running' } | Sort-Object { $script:slots[$_].Log.Last } | Select-Object -First 1
-            if ($null -ne $old) { $free = $old }
-        }
-        if ($free -ge 0) { $script:slots[$free] = $w }
-    }
+    $fit = @($order | Select-Object -First $script:room | ForEach-Object { $_.Name })
+    # Agents already on the screen keep their order.
+    $old = @($script:slots | Where-Object { $_.Name -in $fit })
+    $names = @($old | ForEach-Object { $_.Name })
+    $script:slots = $old + @($order | Where-Object { $_.Name -in $fit -and $_.Name -notin $names })
 }
 
 function Update-All {
@@ -422,7 +423,7 @@ function Update-All {
 function Reset-View {
     $script:workers = [ordered]@{}   # path -> worker
     $script:bus = @(); $script:batch = New-Object Collections.ArrayList; $script:sent = 0
-    $script:slots = @($null) * 10; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
+    $script:slots = @(); $script:cleared = $script:stopped = [datetime]::MinValue; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
     $script:notices = @{}; $script:launches = New-Object Collections.ArrayList; $script:loaded = $false
     $script:mainFile = $null; $script:main = New-Reader ''; $script:projectName = ''; $script:prompt = ''
 }
@@ -521,6 +522,18 @@ function Get-NameColor($name) {
     if ($name -eq 'orchestrator') { $Cyan } elseif ($Bright[$kind]) { $Bright[$kind] } else { $White }
 }
 
+# Few agents: one large box on each side. More agents: more columns first, then lower boxes.
+function Get-Grid($count, $sideW, $areaH) {
+    $most = [math]::Max(1, [math]::Min(3, [math]::Floor($sideW / 28)))
+    foreach ($least in 7, 5, 4, 3) {
+        foreach ($columns in 1..$most) {
+            $h = [math]::Floor($areaH / [math]::Max(1, [math]::Ceiling($count / (2 * $columns))))
+            if ($h -ge $least) { return @{ Columns = $columns; H = $h; W = [math]::Floor($sideW / $columns) } }
+        }
+    }
+    @{ Columns = $most; H = 3; W = [math]::Floor($sideW / $most) }
+}
+
 function Show-Agent($w, $x, $y, $width, $height, $tick) {
     $state = Get-State $w
     $end = if ($state -eq 'running') { [datetime]::UtcNow } elseif ($w.Log.Last) { $w.Log.Last } else { $w.Start }
@@ -531,9 +544,11 @@ function Show-Agent($w, $x, $y, $width, $height, $tick) {
         'quiet' { $G.Pause, $Dim, $Dark[$w.Kind], 'silent ' }
     }
     Show-Border $x $y $width $height $G.Star $w.Name $w.Role $tone
+    $age = "$mark $note$(Format-Age ($end - $w.Start))"
+    if ($height -lt 4) { Set-Text ($x + 2) ($y + 1) "$age  $($w.Task)" $color ($width - 4); return }
     Set-Text ($x + 2) ($y + 1) $w.Task $tone ($width - 4)
-    Show-Log ($x + 2) ($y + 2) ($width - 4) ($height - 4) $w.Log
-    Set-Text ($x + 2) ($y + $height - 2) "$mark $note$(Format-Age ($end - $w.Start))  $($G.Down) $(Format-Count $w.Log.Tokens)  $($w.Log.CallCount) calls" $color ($width - 4)
+    if ($height -gt 4) { Show-Log ($x + 2) ($y + 2) ($width - 4) ($height - 4) $w.Log }
+    Set-Text ($x + 2) ($y + $height - 2) "$age  $($G.Down) $(Format-Count $w.Log.Tokens)  $($w.Log.CallCount) calls" $color ($width - 4)
 }
 
 function Show-Bus($x, $y, $w, $h, $stacked) {
@@ -563,7 +578,9 @@ function Update-Frame($width, $height, $tick) {
     $areaW = $width - $side
     $busH = if ($wide) { 0 } else { [math]::Min(10, [math]::Floor($height / 4)) }
     $areaH = $height - 3 - $busH
-    $script:room = [math]::Min(10, 2 * [math]::Max(1, [math]::Floor($areaH / 7)))
+    $middle = if ($areaW -ge 100) { 36 } else { 0 }
+    $sideW = [math]::Floor(($areaW - $middle) / 2)
+    $script:room = 2 * (Get-Grid 999 $sideW $areaH).Columns * [math]::Floor($areaH / 3)
 
     $clock = [datetime]::Now.ToString('h:mm tt', [cultureinfo]::InvariantCulture)
     $corner = if ($wide) { $script:projectName } else { "$($script:projectName)  $clock" }
@@ -576,7 +593,7 @@ function Update-Frame($width, $height, $tick) {
 
     $running = @($script:workers.Values | Where-Object { (Get-State $_) -eq 'running' }).Count
     $hubDoing = if ($running -and $script:main.Idle) { 'waiting for agents' } elseif ($script:main.Idle) { 'waiting for you' } elseif ($script:main.Doing) { $script:main.Doing } else { 'thinking' }
-    $agents = @($script:slots | Select-Object -First $script:room | Where-Object { $_ })
+    $agents = @($script:slots | Select-Object -First $script:room)
     if (-not $script:mainFile) {
         Show-Border 0 1 $areaW $areaH $G.Hub 'orchestrator' '' $Cyan
         Set-Text 3 3 'Type to Claude in the pane below.' $White ($areaW - 6)
@@ -585,21 +602,22 @@ function Update-Frame($width, $height, $tick) {
         Show-Border 0 1 $areaW $areaH $G.Hub 'orchestrator' $hubDoing $Cyan
         Show-Log 2 2 ($areaW - 4) ($areaH - 2) $script:main
     } else {
-        $middle = if ($areaW -ge 100) { 36 } else { 0 }
-        $paneW = [math]::Floor(($areaW - $middle) / 2)
-        $rowCount = [math]::Ceiling($agents.Count / 2)
-        $paneH = [math]::Floor($areaH / $rowCount)
-        $hubX = $paneW + 6; $hubW = $areaW - 2 * $paneW - 12; $hubY = 1 + [math]::Floor(($areaH - 6) / 2)
-        for ($i = 0; $i -lt $agents.Count; $i++) {
-            $right = $i % 2
-            $y = 1 + $paneH * [math]::Floor($i / 2)
-            if ($middle) {
-                $from = $y + [math]::Floor($paneH / 2)
-                $to = [math]::Max($hubY + 1, [math]::Min($hubY + 4, $from))
-                if ($right) { Show-Link ($hubX + $hubW) $to ($areaW - $paneW - 1) $from $agents[$i] } else { Show-Link ($hubX - 1) $to $paneW $from $agents[$i] }
-            }
-            Show-Agent $agents[$i] $(if ($right) { $areaW - $paneW } else { 0 }) $y $paneW $paneH $tick
+        $grid = Get-Grid $agents.Count $sideW $areaH
+        $hubX = $sideW + 6; $hubW = $areaW - 2 * $sideW - 12; $hubY = 1 + [math]::Floor(($areaH - 6) / 2)
+        $places = for ($i = 0; $i -lt $agents.Count; $i++) {
+            $place = $i % (2 * $grid.Columns); $depth = [math]::Floor($place / 2)   # 0 is next to the orchestrator
+            @{ Agent = $agents[$i]; Right = $place % 2; Y = 1 + $grid.H * [math]::Floor($i / (2 * $grid.Columns))
+                X = if ($place % 2) { $areaW - $sideW + $depth * $grid.W } else { $sideW - ($depth + 1) * $grid.W } }
         }
+        # All links first, so that a link to an outer box passes behind the inner one.
+        if ($middle) {
+            foreach ($p in $places) {
+                $from = $p.Y + [math]::Floor($grid.H / 2)
+                $to = [math]::Max($hubY + 1, [math]::Min($hubY + 4, $from))
+                if ($p.Right) { Show-Link ($hubX + $hubW) $to ($areaW - $sideW - 1) $from $p.Agent } else { Show-Link ($hubX - 1) $to $sideW $from $p.Agent }
+            }
+        }
+        foreach ($p in $places) { Show-Agent $p.Agent $p.X $p.Y $grid.W $grid.H $tick }
         if ($middle) {
             Show-Border $hubX $hubY $hubW 6 $G.Hub 'orchestrator' '' $Cyan
             Set-Text ($hubX + 2) ($hubY + 1) "$running working" $White ($hubW - 4)
@@ -620,8 +638,8 @@ function Update-Frame($width, $height, $tick) {
     $sum = @{}; foreach ($k in 'CallCount', 'Added', 'Removed', 'Cost') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
     $status = " $($G.Dot) $running working   $($sum.CallCount) calls   $($script:sent) messages"
     if ($width -ge 100) { $status += "   Claude at API prices `$$($sum.Cost.ToString('0.00', [cultureinfo]::InvariantCulture))" }
-    $hidden = $running - @($agents | Where-Object { (Get-State $_) -eq 'running' }).Count
-    if ($hidden -gt 0) { $status += "   $hidden more working, not shown" }
+    $hidden = @(Get-Visible).Count - $agents.Count
+    if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     Set-Text 0 ($height - 1) $status $White $width
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
     Set-Text ($width - 12 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length

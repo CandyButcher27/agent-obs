@@ -75,6 +75,10 @@ Press `q` in the live view to close it. Click a pane, or press Alt and an arrow 
 | Green and red lines | code added and removed |
 | Moving dot | a message on its way |
 
+Boxes shrink as more agents start. The smallest ones show only the name, time and task.
+
+Finished agents stay until your next message to Claude, or until you stop it. Agents that still work stay on the screen. After a stop, an agent that writes nothing for a minute is cleared too.
+
 A window of 160 columns or more has the big clock and a message column on the right. A smaller one has a small clock and puts the messages below.
 
 ## Show Claude usage limits
@@ -120,7 +124,7 @@ Codex limits come from its latest log, Gemini limits from `agy usage`. Neither n
 - A code change is shown from its first to its last changed line, so equal lines in between can show as removed and added.
 - Cost and call totals can be too low for very long sessions. The live view reads only the last 8 MB of each log.
 - Cost uses Claude API prices from 2026-12-26, listed in `quota.ps1`. It is not your subscription bill.
-- At most 10 agents fit on the screen, fewer in a short window.
+- In a very small window, some agents may not fit. The bottom line then says how many are not shown.
 
 ## Uninstall
 
