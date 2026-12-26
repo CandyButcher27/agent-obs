@@ -1,5 +1,5 @@
 #requires -Version 5.1 -PSEdition Desktop
-# obs-live.ps1 [-Project name] [-Session id] [-Follow id] [-Keep 30] [-AllRuns] [-Once]      q quits
+# obs-live.ps1 [-Project name] [-Session id] [-Follow id] [-Linger 5] [-Keep 30] [-AllRuns] [-Once]      q quits
 # Live map of one Claude Code session: every agent with its own log around the orchestrator, their messages and a clock.
 # Reads the logs that Claude Code, Codex and Gemini (agy) already write, and asks `agy usage` for the Gemini limit.
 # Without -Session it moves to the newest session once the shown one has been silent for a minute.
@@ -7,10 +7,11 @@ param(
     [string]$Project = '',
     [string]$Session = '',
     [string]$Follow = '',                        # id of a session that is just starting; obs-start.ps1 uses it
-    [ValidateRange(1, 100000)][int]$Keep = 30,   # minutes that a finished agent stays on screen
+    [ValidateRange(1, 100000)][int]$Keep = 30,   # minutes to look back for agents
     [switch]$AllRuns,                            # also Codex and Gemini runs that this session did not start
     [switch]$Once,                               # print one plain frame and stop
     [ValidateRange(70, 400)][int]$Width = 120,   # -Once only; the live view uses the window size
+    [int]$Linger = 5,           # seconds that a finished agent stays on the screen
     [ValidateRange(20, 200)][int]$Height = 36,
     [string]$ClaudeRoot = "$HOME\.claude\projects",
     [string]$CodexRoot = "$HOME\.codex\sessions",
@@ -392,9 +393,13 @@ function Get-State($w) {
     $w.State
 }
 
-# Your next message, or a stop, clears the agents that ended before it.
+# An agent leaves the screen a few seconds after it ends. A silent one stays until your next message or a stop.
 function Get-Visible {
-    $script:workers.Values | Where-Object { (Get-State $_) -eq 'running' -or -not $_.Log.Last -or $_.Log.Last -ge $script:cleared }
+    $limit = [datetime]::UtcNow.AddSeconds(-$Linger)
+    $script:workers.Values | Where-Object {
+        $state = Get-State $_
+        $state -eq 'running' -or -not $_.Log.Last -or ($_.Log.Last -ge $script:cleared -and ($state -eq 'quiet' -or $_.Log.Last -ge $limit))
+    }
 }
 
 function Update-Slots {

@@ -49,7 +49,7 @@ try {
     (Get-Item -LiteralPath ($gem -f 'g1')).LastWriteTimeUtc = $t0.AddSeconds(20)   # the end time of a Gemini run
     if ($KeepIn) { return }
 
-    $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
+    $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
     # Clock and messages are on the right, so a message is "from > to" with its text on the next line.
     foreach ($want in 'you . orchestrator\s*\n.*port the shop', 'orchestrator . claude-2\s*\n.*use the new schema', 'claude-1 . orchestrator\s*\n.*billing ported all green',
         'claude-3 . orchestrator\s*\n.*ended: killed', 'codex-1 . orchestrator\s*\n.*spec done', 'orchestrator . gemini-1\s*\n.*Review the diff', 'gemini-1 . orchestrator\s*\n.*two bugs found',
@@ -61,18 +61,22 @@ try {
     if ($frame -match '\dh \d\dm +.{0,4}1\.5k') { throw "counts time from before an agent began`n$frame" }
     if ($frame -match 'other-session') { throw 'shows a run of another session' }
     # A short window: every agent still has a box.
-    $small = (& "$PSScriptRoot\obs-live.ps1" -Once -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 150 -Height 22) -join "`n"
+    $small = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 150 -Height 22) -join "`n"
     foreach ($name in @(1..7 | ForEach-Object { "claude-$_" }) + 'codex-1', 'gemini-1') { if ($small -notmatch "$([char]0x2731) $name ") { throw "no box for $name in a short window`n$small" } }
+    # Finished agents leave the screen, working ones stay.
+    $later = (& "$PSScriptRoot\obs-live.ps1" -Once -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
+    foreach ($name in 'claude-1', 'claude-3', 'codex-1', 'gemini-1') { if ($later -match "$([char]0x2731) $name ") { throw "$name ended but is still on the screen`n$later" } }
+    foreach ($n in 2, 4, 5, 6, 7) { if ($later -notmatch "$([char]0x2731) claude-$n ") { throw "working agent claude-$n left the screen`n$later" } }
     # A new message clears the agents that ended, and keeps the working ones.
     $next = ConvertTo-Json @{ type = 'user'; timestamp = At 170; origin = @{ kind = 'human' }; message = @{ content = 'now the docs' } } -Depth 9 -Compress
     [IO.File]::AppendAllText("$root\claude\C--demo-shop\s1.jsonl", "$next`n")
-    $after = (& "$PSScriptRoot\obs-live.ps1" -Once -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
+    $after = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
     foreach ($name in 'claude-1', 'claude-3', 'codex-1', 'gemini-1') { if ($after -match "$([char]0x2731) $name ") { throw "$name ended but was not cleared`n$after" } }
     foreach ($n in 2, 4, 5, 6, 7) { if ($after -notmatch "$([char]0x2731) claude-$n ") { throw "working agent claude-$n was cleared`n$after" } }
     # After a stop, agents that write nothing more go too.
     $stop = ConvertTo-Json @{ type = 'user'; timestamp = At 100; message = @{ content = @(@{ type = 'text'; text = '[Request interrupted by user]' }) } } -Depth 9 -Compress
     [IO.File]::AppendAllText("$root\claude\C--demo-shop\s1.jsonl", "$stop`n")
-    $empty = (& "$PSScriptRoot\obs-live.ps1" -Once -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
+    $empty = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
     if ($empty -match "$([char]0x2731) (claude|codex|gemini)-[2-7] ") { throw "stopped agents still on the screen`n$empty" }
     $wait = (& "$PSScriptRoot\obs-live.ps1" -Once -Follow 'not-there-yet' -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini") -join "`n"
     if ($wait -notmatch 'Type to Claude in the pane below') { throw "no start screen`n$wait" }

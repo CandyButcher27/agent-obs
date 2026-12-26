@@ -69,7 +69,7 @@ Press `q` in the live view to close it. Click a pane, or press Alt and an arrow 
 
 | Sign | Meaning |
 |---|---|
-| Orange, green, purple box | Claude, Codex, Gemini agent. The color is darker once the agent has stopped. |
+| Orange, green, purple box | Claude, Codex, Gemini agent. The color is darker once the agent has ended. |
 | `⠋` `✓` `✗` `○` | working, done, failed, silent for more than 10 minutes |
 | `↓ 7.2k` | output tokens |
 | Green and red lines | code added and removed |
@@ -77,7 +77,9 @@ Press `q` in the live view to close it. Click a pane, or press Alt and an arrow 
 
 Boxes shrink as more agents start. The smallest ones show only the name, time and task.
 
-Finished agents stay until your next message to Claude, or until you stop it. Agents that still work stay on the screen. After a stop, an agent that writes nothing for a minute is cleared too.
+An agent leaves the screen 5 seconds after it finishes; its result stays in the messages. `obs watch -Linger 60` keeps it for 60 seconds. If you stop Claude, an agent that then writes nothing for a minute leaves too.
+
+The view follows `/resume` and `/clear` in the Claude pane.
 
 A window of 160 columns or more has the big clock and a message column on the right. A smaller one has a small clock and puts the messages below.
 
