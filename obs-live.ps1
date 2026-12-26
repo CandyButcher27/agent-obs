@@ -568,6 +568,9 @@ function Update-Follow {
     if ($now -and $now -ne $Follow) { $script:Follow = $now; Reset-View; Switch-Session }
 }
 
+# The live view ends with its Claude, so the tab closes too. The file itself can stay behind after a crash; its name is the process id.
+function Test-ClaudeClosed { $script:claudeFile -and -not (Get-Process -Id ([IO.Path]::GetFileNameWithoutExtension($script:claudeFile)) -ErrorAction Ignore) }
+
 function Switch-Session {
     if (-not $script:mainFile) { $new = Find-Session; if ($new) { Open-Session $new }; return }
     if ($script:claudeFile) { return }
@@ -763,7 +766,7 @@ $oldEncoding = [Console]::OutputEncoding
 try {
     $shown = @{}; $tick = 0; $size = ''; $read = [datetime]::UtcNow; $slow = $asked = [datetime]::MinValue
     while ($true) {
-        if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { Update-Follow; if (-not $script:mainFile) { Switch-Session }; Update-All; $read = [datetime]::UtcNow }
+        if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { Update-Follow; if (Test-ClaudeClosed) { break }; if (-not $script:mainFile) { Switch-Session }; Update-All; $read = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $asked).TotalMinutes -ge 10) { Start-GeminiQuota; $asked = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $slow).TotalSeconds -ge 15) {
             $script:quotas = @(Get-Quotas $CodexRoot)
