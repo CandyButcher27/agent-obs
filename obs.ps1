@@ -206,7 +206,7 @@ function Read-CodexLog($file, $since) {
     if ($start) { Add-Run $log $start $log.Last $(if ($live) { 'running' } else { 'failed' }) }
     if ($total[0] -gt $base[0]) {
         $read = $total[1] - $base[1]
-        Add-Usage $log $model ($total[0] - $base[0] - $read) $read 0 ($total[2] - $base[2]) $null
+        Add-Usage $log $model ($total[0] - $base[0] - $read) $read 0 ($total[2] - $base[2]) (Get-Cost $model ($total[0] - $base[0] - $read) ($total[2] - $base[2]) $read 0 0 $false)
     }
     $log
 }
@@ -227,7 +227,7 @@ function Read-GeminiLog($file, $since) {
             if ($row['type'] -eq 'USER_INPUT') { $start = $time; $final = $false; Step-Clock $log $time $null; continue }
             if ($row['type'] -eq 'PLANNER_RESPONSE') {
                 Step-Clock $log $time 'Planning'
-                Add-Usage $log $row['model'] ([long]$row['input_tokens']) ([long]$row['cache_read_tokens']) 0 ([long]$row['output_tokens']) $null
+                Add-Usage $log $row['model'] ([long]$row['input_tokens']) ([long]$row['cache_read_tokens']) 0 ([long]$row['output_tokens']) (Get-Cost $row['model'] $row['input_tokens'] $row['output_tokens'] $row['cache_read_tokens'] 0 0 $false)
                 foreach ($c in $row['tool_calls']) { if ($c) { $waiting.Enqueue($c) } }
                 $final = -not $row['tool_calls'] -and [bool]$row['content']
             } elseif ($waiting.Count) {

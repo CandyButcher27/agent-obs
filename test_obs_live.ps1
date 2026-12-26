@@ -51,7 +51,7 @@ try {
     if ($KeepIn) { return }
 
     $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
-    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', 'prices \$0\.30 ', '0m 30s') {
+    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s', 'claude \$0\.30 \| codex \$0\.00 \| gemini \$0\.00') {
         if ($frame -notmatch $want) { throw "missing: $want`n$frame" }
     }
     if ($frame -match '[+-] (same|end)') { throw 'shows an unchanged line as a change' }

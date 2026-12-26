@@ -241,14 +241,19 @@ function Read-CodexLines($log, $worker) {
         $p = $row['payload']
         $time = ConvertTo-Time $row['timestamp']
         $log.Last = $time
-        if ($row['type'] -eq 'turn_context') { $worker.Role = "$($p['model']) $($p['effort'])"; continue }
+        if ($row['type'] -eq 'turn_context') { $worker.Model = $p['model']; $worker.Role = "$($p['model']) $($p['effort'])"; continue }
         switch ($p['type']) {
             'task_started' { $worker.State = 'running'; $worker.Asked = $time; $worker.Reported = $false }
             'task_complete' {
                 $worker.State = 'done'; $worker.Reported = $true
                 Send-Pulse $worker $false
             }
-            'token_count' { if ($p['info']) { $log.Tokens = $p['info']['total_token_usage']['output_tokens'] } }
+            'token_count' {
+                if ($p['info']) {
+                    $t = $p['info']['total_token_usage']; $log.Tokens = $t['output_tokens']
+                    $log.Cost = Get-Cost $worker.Model ($t['input_tokens'] - $t['cached_input_tokens']) $t['output_tokens'] $t['cached_input_tokens'] 0 0 $false
+                }
+            }
             'turn_aborted' { $worker.State = 'failed' }
             'item_completed' {
                 $i = $p['item']
@@ -278,7 +283,7 @@ function Read-GeminiLines($log, $worker) {
         if (-not $row['created_at']) { continue }
         $time = ConvertTo-Time $row['created_at']
         $log.Last = $time
-        if ($row['model']) { $worker.Role = $row['model']; $log.Tokens += $row['output_tokens'] }
+        if ($row['model']) { $worker.Role = $row['model']; $log.Tokens += $row['output_tokens']; $log.Cost += Get-Cost $row['model'] $row['input_tokens'] $row['output_tokens'] $row['cache_read_tokens'] 0 0 $false }
         if ($row['type'] -eq 'USER_INPUT') {
             $worker.State = 'running'; $worker.Asked = $time; $worker.Reported = $false
             if (-not $worker.Task) { $worker.Task = Format-Text ($row['content'] -replace '</?USER_REQUEST>' -replace '^\s*/plan\b') }
@@ -345,7 +350,7 @@ function Find-NewWorkers {
     foreach ($f in $new) {
         $script:counts[$f.Kind]++
         $w = @{ Name = "$($f.Kind)-$($script:counts[$f.Kind])"; Kind = $f.Kind; Id = $f.File.BaseName -replace '^agent-', ''
-            Role = $f.Kind; Task = ''; State = 'running'; Start = $f.Start; Asked = $f.Start; Pulse = $null; ToolUseId = $null
+            Role = $f.Kind; Task = ''; State = 'running'; Start = $f.Start; Asked = $f.Start; Model = ''; Pulse = $null; ToolUseId = $null
             MetaPath = $f.File.FullName -replace '\.jsonl$', '.meta.json'; Log = New-Reader $f.File.FullName
             Reported = $false; Resumed = $false; Announced = $false }
         $script:workers[$f.File.FullName] = $w
@@ -549,7 +554,7 @@ function Update-Frame($width, $height, $tick) {
     $script:canvas = New-Object ObsScreen $width, $height
     if ($width -lt 70 -or $height -lt 12) { Set-Text 0 0 'Make the window at least 71 x 12.' $White $width; return }
 
-    $areaH = $height - 3
+    $areaH = $height - $(if ($script:inStatusLine) { 2 } else { 3 })
     $middle = if ($width -ge 100) { 36 } else { 0 }
     $sideW = [math]::Floor(($width - $middle) / 2)
     $script:room = 2 * (Get-Grid 999 $sideW $areaH).Columns * [math]::Floor($areaH / 3)
@@ -596,16 +601,22 @@ function Update-Frame($width, $height, $tick) {
     }
 
     $tones = @{ dim = $Grey; good = $Green; low = $Yellow; out = $Red; claude = $Bright.claude; codex = $Bright.codex; gemini = $Bright.gemini }
-    $parts = @(Get-QuotaLine $script:quotas $true)
+    $parts = @(if (-not $script:inStatusLine) { Get-QuotaLine $script:quotas $true })
     if ((($parts | ForEach-Object { $_.Text }) -join '').Length -gt $width - 2) { $parts = @(Get-QuotaLine $script:quotas $false) }
-    if ($width -lt 80) { $parts = @($parts | Select-Object -Skip 1) }
     $x = 1
     foreach ($p in $parts) { Set-Text $x ($height - 2) $p.Text $tones[$p.Tone] ($width - $x); $x += $p.Text.Length }
 
     $logs = @($script:main) + @($script:workers.Values | ForEach-Object { $_.Log })
-    $sum = @{}; foreach ($k in 'CallCount', 'Added', 'Removed', 'Cost') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
+    $sum = @{}; foreach ($k in 'CallCount', 'Added', 'Removed') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
     $status = " $($G.Dot) $running working   $($sum.CallCount) calls   $($script:sent) messages"
-    if ($width -ge 100) { $status += "   Claude at API prices `$$($sum.Cost.ToString('0.00', [cultureinfo]::InvariantCulture))" }
+    if ($width -ge 100) {
+        $cost = foreach ($kind in 'claude', 'codex', 'gemini') {
+            $own = @($script:workers.Values | Where-Object { $_.Kind -eq $kind } | ForEach-Object { $_.Log.Cost })
+            if ($kind -eq 'claude') { $own += $script:main.Cost }
+            if ($own.Count) { "$kind `$$(($own | Measure-Object -Sum).Sum.ToString('0.00', [cultureinfo]::InvariantCulture))" }
+        }
+        $status += "   this session at API prices: $($cost -join ' | ')"
+    }
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     Set-Text 0 ($height - 1) $status $White $width
@@ -616,6 +627,8 @@ function Update-Frame($width, $height, $tick) {
 }
 
 # ---------- run ----------
+# Claude Code's own status line already shows the limits in the pane below.
+$script:inStatusLine = $Follow -and $(try { ([IO.File]::ReadAllText("$(Split-Path $ClaudeRoot)\settings.json") | ConvertFrom-Json).statusLine.command.Replace('/', '\') -like "*$PSScriptRoot\statusline.js*" } catch { $false })
 $script:claudeFile = $null
 Reset-View
 $first = Find-Session

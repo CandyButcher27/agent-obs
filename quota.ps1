@@ -1,22 +1,17 @@
 # Prices, and what is left of each subscription limit. Loaded by obs.ps1 and obs-live.ps1.
-# Claude: saved by save-limits.js through the status line while a Claude Code session is open. Codex: its newest session log.
+# Claude: saved by statusline.js while a Claude Code session is open. Codex: its newest session log.
 # Gemini: `agy usage`, which takes about 9 seconds, so it runs in the background and its answer is kept.
 $ClaudeQuotaFile = "$HOME\.claude\usage-limits.json"
 $GeminiQuotaFile = "$env:LOCALAPPDATA\obs\gemini-usage.txt"
 $script:geminiJob = $null
 
-# USD per million tokens: input, output, cache read. Cache writes are 1.25x input (5 min) and 2x (1 hour).
-# From platform.claude.com pricing, 2026-12-26. A model that is not listed shows tokens but no cost.
-$Price = @{
-    'claude-fable-5-2' = 8, 40, 0.2;    'claude-fable-5-1' = 10, 50, 0.25;  'claude-fable-5' = 10, 50, 1
-    'claude-opus-5-6' = 4, 20, 0.2;     'claude-opus-5-5' = 4, 20, 0.2;     'claude-opus-5' = 5, 25, 0.5
-    'claude-opus-4-8' = 5, 25, 0.5;     'claude-opus-4-7' = 5, 25, 0.5;     'claude-opus-4-6' = 5, 25, 0.5
-    'claude-sonnet-5-6' = 2, 10, 0.1;   'claude-sonnet-5-5' = 2, 10, 0.1;   'claude-sonnet-5' = 2, 10, 0.2
-    'claude-sonnet-4-6' = 3, 15, 0.3;   'claude-haiku-5-5' = 0.1, 0.5, 0.01; 'claude-haiku-4-5' = 1, 5, 0.1
-}
+# USD per million tokens: input, output, cache read. Claude cache writes are 1.25x input (5 min) and 2x (1 hour).
+# From the pricing pages of Anthropic, OpenAI and Google, 2026-12-26. A model that is not listed shows tokens but no cost.
+$Price = @{}
+([IO.File]::ReadAllText("$PSScriptRoot\prices.json") | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $Price[$_.Name] = $_.Value }
 
 function Get-Cost($model, $in, $out, $read, $write5m, $write1h, $fast) {
-    $p = $Price[($model -replace '-\d{8}$', '')]
+    $p = $Price[($model -replace '-\d{8}$' -replace '^(gemini-.+)-(low|medium|high|xhigh)$', '$1')]
     if (-not $p) { return $null }
     $k = 1
     if ($model -like 'claude-haiku-5-5*' -and ($in + $read + $write5m + $write1h) -gt 100000) { $k = 5 }
@@ -89,8 +84,8 @@ function Format-Reset($time) {
 
 # Pieces of one status line: text plus 'good', 'low', 'out', 'dim' or the name of the agent.
 function Get-QuotaLine($quotas, [bool]$withReset) {
-    @{ Text = 'LEFT  '; Tone = 'dim' }
     foreach ($agent in 'claude', 'codex', 'gemini') {
+        if ($agent -ne 'claude') { @{ Text = '| '; Tone = 'dim' } }
         @{ Text = "$agent "; Tone = $agent }
         $mine = @($quotas | Where-Object Agent -eq $agent)
         if (-not $mine) { @{ Text = 'unknown '; Tone = 'dim' } }
@@ -99,6 +94,5 @@ function Get-QuotaLine($quotas, [bool]$withReset) {
             @{ Text = "$($q.Left)% "; Tone = $(if ($q.Left -gt 50) { 'good' } elseif ($q.Left -ge 20) { 'low' } else { 'out' }) }
             if ($withReset -and $q.Resets) { @{ Text = "($(Format-Reset $q.Resets)) "; Tone = 'dim' } }
         }
-        @{ Text = '  '; Tone = 'dim' }
     }
 }
