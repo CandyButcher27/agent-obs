@@ -53,7 +53,7 @@ public class ObsScreen {
 }
 public static class ObsTime {
     // The seconds in which a log got a message. Reads the whole file, unlike Read-NewLines.
-    public static void Read(Stream log, SortedSet<long> seconds) {
+    public static void Read(Stream log, SortedSet<long> seconds, HashSet<long> prompts) {
         const string key = "\"timestamp\":\"";
         using (var r = new StreamReader(log)) {
             string line; DateTimeOffset t;
@@ -63,14 +63,21 @@ public static class ObsTime {
                 if (at < 0) continue;
                 at += key.Length;
                 int end = line.IndexOf('"', at);
-                if (end > 0 && DateTimeOffset.TryParse(line.Substring(at, end - at), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out t)) seconds.Add(t.UtcTicks / TimeSpan.TicksPerSecond);
+                if (end > 0 && DateTimeOffset.TryParse(line.Substring(at, end - at), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out t))
+                    Add(t.UtcDateTime, line, seconds, prompts);
             }
         }
     }
-    // A longer silence than maxGap seconds is a break.
-    public static long Worked(SortedSet<long> seconds, long maxGap) {
+    public static void Add(DateTime time, string line, SortedSet<long> seconds, HashSet<long> prompts) {
+        long s = time.Ticks / TimeSpan.TicksPerSecond;
+        if (seconds.Add(s) && !line.Contains("\"type\":\"assistant\"") && line.Contains("\"type\":\"user\"")
+            && !line.Contains("\"type\":\"tool_result\"") && !line.Contains("[Request interrupted")) prompts.Add(s);
+    }
+    public static long Worked(SortedSet<long> seconds, HashSet<long> prompts, long maxGap, bool working) {
         long sum = 0, last = long.MinValue / 2;
-        foreach (long s in seconds) { if (s - last <= maxGap) sum += s - last; last = s; }
+        foreach (long s in seconds) { if (s - last <= maxGap && !prompts.Contains(s)) sum += s - last; last = s; }
+        long gap = DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond - last;
+        if (working && gap > 0 && gap <= maxGap) sum += gap;
         return sum;
     }
 }
@@ -262,20 +269,45 @@ function Get-CallDetail($in) {
 
 function Find-Worker($id) { foreach ($w in $script:workers.Values) { if ($w.Id -eq $id -or $w.Name -eq $id) { return $w } } }
 
+function Set-TaskNotice($id) {
+    $task = $script:tasks[$id]
+    $notice = $script:notices[$id]
+    if ($task.State -eq 'running' -and $notice.Status -in 'completed', 'failed', 'killed') {
+        $task.State = @{ completed = 'done'; failed = 'failed'; killed = 'stopped' }[$notice.Status]
+        $task.End = $notice.Time
+    }
+}
+
 function Read-ClaudeLines($log, $worker) {
     foreach ($line in Read-NewLines $log) {
-        if (-not $worker -and $line.Contains('<task-notification>')) {
-            foreach ($m in $rxNotice.Matches($line)) { $script:notices[$m.Groups[1].Value] = $m.Groups[2].Value }
+        if (-not $worker -and $line.Contains('<task-notification>') -and $rxTime.IsMatch($line)) {   # copies in api-request-blob rows have no time
+            foreach ($m in $rxNotice.Matches($line)) {
+                $id = $m.Groups[1].Value
+                $script:notices[$id] = @{ Status = $m.Groups[2].Value; Time = ConvertTo-Time $rxTime.Match($line).Groups[1].Value }
+                Set-TaskNotice $id
+            }
         }
         $isAssistant = $line.Contains('"type":"assistant"')
         if (-not $isAssistant -and -not $line.Contains('"type":"user"')) { continue }
         if (-not $isAssistant -and $line.Contains('"type":"tool_result"')) {
             $time = ConvertTo-Time $rxTime.Match($line).Groups[1].Value
             $log.Last = $time
+            [ObsTime]::Add($time, $line, $script:active, $script:prompts)
             $id = $rxResult.Match($line).Groups[1].Value
             $call = $log.Calls[$id]
             if (-not $call) { continue }
             $log.Calls.Remove($id)
+            if (-not $worker -and $call['name'] -in 'Bash', 'PowerShell' -and $line.Contains('"backgroundTaskId"')) {
+                try { $result = $json.DeserializeObject($line)['toolUseResult'] } catch { continue }
+                if ($result -and $result['backgroundTaskId']) {
+                    $name = Format-Text $call['input']['description']
+                    if (-not $name) { $name = Format-Text $call['input']['command'] }
+                    $script:tasks[$id] = @{ Id = $result['backgroundTaskId']; Path = $result['backgroundOutputPath']
+                        Name = $name; Start = $call['start']; Result = $time
+                        State = 'running'; End = $null; ReadAt = [datetime]::MinValue }
+                    Set-TaskNotice $id
+                }
+            }
             $bad = $line.Contains('"is_error":true')
             if (-not $bad -and $call['name'] -eq 'Edit') { Add-Diff $log @(Get-Diff $call['input']['old_string'] $call['input']['new_string']); continue }
             if (-not $bad -and $call['name'] -eq 'Write') {
@@ -291,6 +323,7 @@ function Read-ClaudeLines($log, $worker) {
         if ($row['type'] -notin 'assistant', 'user' -or -not $row['timestamp']) { continue }
         $time = ConvertTo-Time $row['timestamp']
         $log.Last = $time
+        [ObsTime]::Add($time, $line, $script:active, $script:prompts)
         $content = $row['message']['content']
         if ($row['type'] -eq 'user') {
             if ($worker -or $row['isMeta'] -or ($row['origin'] -and $row['origin']['kind'] -ne 'human')) { continue }
@@ -309,11 +342,21 @@ function Read-ClaudeLines($log, $worker) {
             if ($b['type'] -eq 'text' -and $b['text'].Trim()) { Add-Log $log 'say' (Format-Text $b['text']) }
             if ($b['type'] -ne 'tool_use') { continue }
             $in = $b['input']
+            if (-not $worker -and $b['name'] -in 'Bash', 'PowerShell') { $b['start'] = $time }
             if ($b['name'] -ne 'SubagentHandback') { $log.Calls[$b['id']] = $b; Add-Call $log $b['name'] (Get-CallDetail $in) }
             foreach ($k in @{ codex = '\bcodex\b|agents\.sh'; gemini = '\bagy\b|agents\.sh' }.GetEnumerator()) {
                 if ($in['command'] -match $k.Value) { [void]$script:launches.Add(@{ Kind = $k.Key; Time = $time }) }
             }
             switch ($b['name']) {
+                'TaskStop' {
+                    if (-not $worker) {
+                        foreach ($task in $script:tasks.Values) {
+                            if ($task.Id -eq $in['task_id'] -and $task.State -eq 'running') {
+                                $task.State = 'stopped'; $task.End = $time
+                            }
+                        }
+                    }
+                }
                 'SendMessage' {
                     $to = Find-Worker $in['to']
                     Send-Pulse $(if ($worker) { $worker } else { $to }) (-not $worker)
@@ -475,7 +518,7 @@ function Update-Worker($w) {
         $w.Announced = $true
         Send-Pulse $w $true
     }
-    if ($w.ToolUseId -and $script:notices[$w.ToolUseId] -in 'failed', 'killed' -and $w.State -ne 'failed') {
+    if ($w.ToolUseId -and $script:notices[$w.ToolUseId].Status -in 'failed', 'killed' -and $w.State -ne 'failed') {
         $w.State = 'failed'
     }
     if ($w.State -eq 'done' -and -not $w.Reported) {
@@ -511,13 +554,49 @@ function Update-Slots {
     $script:slots = $old + @($order | Where-Object { $_.Name -in $fit -and $_.Name -notin $names })
 }
 
+function Update-Tasks {
+    $now = [datetime]::UtcNow
+    $started = if ($script:claudeFile) {
+        $proc = Get-Process -Id ([IO.Path]::GetFileNameWithoutExtension($script:claudeFile)) -ErrorAction Ignore
+        if ($proc.StartTime) { $proc.StartTime.ToUniversalTime() }
+    }
+    $outputs = @{}
+    foreach ($task in $script:tasks.Values) {
+        if (-not $task.Final -and ($now - $task.ReadAt).TotalSeconds -ge 1) {
+            $task.ReadAt = $now
+            $path = [string]$task.Path
+            if (-not $outputs.ContainsKey($path)) { $outputs[$path] = Get-TaskOutput $path }
+            $output = $outputs[$path]
+            if ($output) {
+                $task.Output = $output.Line
+                if ($task.State -eq 'running' -and $output.State) {
+                    $task.State = $output.State; $task.End = $output.End
+                }
+                $task.Final = $task.State -ne 'running'
+            }
+        }
+        if ($task.State -eq 'running' -and $started -and $task.Result -lt $started) {
+            $task.State = 'stopped'; $task.End = $task.Result
+            $task.Final = $task.ContainsKey('Output')
+        }
+    }
+    $script:visibleTasks = @($script:tasks.Values | Where-Object {
+        $_.State -eq 'running' -or ($_.State -eq 'failed' -and $_.End -ge $script:cleared) -or
+            ($_.State -ne 'failed' -and $_.End -ge $now.AddSeconds(-$Linger))
+    } | Sort-Object { $_.State -eq 'running' }, { $_.Start } -Descending)
+}
+
 function Update-All {
     if (-not $script:mainFile) { return }
     Find-NewWorkers
     Read-ClaudeLines $script:main $null
     foreach ($w in @($script:workers.Values)) { Update-Worker $w }
-    foreach ($last in @($script:main.Last) + @($script:workers.Values | ForEach-Object { $_.Log.Last })) { if ($last) { [void]$script:active.Add([math]::Floor($last.Ticks / [timespan]::TicksPerSecond)) } }
-    $script:worked = [timespan]::FromSeconds([ObsTime]::Worked($script:active, 600))
+    if ($script:tasks.Count) { Update-Tasks }
+    $working = -not $script:main.Idle
+    foreach ($w in $script:workers.Values) {
+        if ($w.Kind -eq 'claude' -and (Get-State $w) -eq 'running') { $working = $true; break }
+    }
+    $script:worked = [timespan]::FromSeconds([ObsTime]::Worked($script:active, $script:prompts, 600, $working))
     Update-Slots
     $script:loaded = $true
 }
@@ -528,17 +607,9 @@ function Reset-View {
     $script:slots = @(); $script:cleared = $script:stopped = [datetime]::MinValue; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
     $script:notices = @{}; $script:launches = New-Object Collections.ArrayList; $script:loaded = $false
     $script:mainFile = $null; $script:main = New-Reader ''; $script:projectName = ''; $script:prompt = ''
-    $script:active = New-Object 'Collections.Generic.SortedSet[long]'; $script:worked = [timespan]::Zero; $script:opened = $null
-}
-
-# When the Claude window opened this session. Nothing for a session that is not open any more.
-function Get-OpenTime($id) {
-    foreach ($f in Get-ChildItem -Path "$(Split-Path $ClaudeRoot)\sessions\*.json" -File -ErrorAction Ignore) {
-        try { $s = $json.DeserializeObject([IO.File]::ReadAllText($f.FullName)) } catch { continue }   # half written
-        if ($s['sessionId'] -ne $id) { continue }
-        $ms = if ($s['sessionSince']) { $s['sessionSince'] } else { $s['startedAt'] }   # sessionSince: after /clear or /resume
-        if ($ms) { return [DateTimeOffset]::FromUnixTimeMilliseconds($ms).UtcDateTime }
-    }
+    $script:tasks = @{}; $script:visibleTasks = @()
+    $script:active = New-Object 'Collections.Generic.SortedSet[long]'; $script:worked = [timespan]::Zero
+    $script:prompts = New-Object 'Collections.Generic.HashSet[long]'
 }
 
 function Open-Session($file) {
@@ -547,10 +618,9 @@ function Open-Session($file) {
     $script:main = New-Reader $file.FullName
     $script:subDir = Join-Path ($file.FullName -replace '\.jsonl$', '') 'subagents'
     $script:projectName = (($file.Directory.Name -split '-') | Select-Object -Last 2) -join '-'
-    $script:opened = Get-OpenTime $file.BaseName
-    [ObsTime]::Read((Open-Shared $file.FullName), $script:active)
+    [ObsTime]::Read((Open-Shared $file.FullName), $script:active, $script:prompts)
     if (Test-Path -LiteralPath $script:subDir) {
-        Get-ChildItem -LiteralPath $script:subDir -Recurse -Filter agent-*.jsonl -File | ForEach-Object { [ObsTime]::Read((Open-Shared $_.FullName), $script:active) }
+        Get-ChildItem -LiteralPath $script:subDir -Recurse -Filter agent-*.jsonl -File | ForEach-Object { [ObsTime]::Read((Open-Shared $_.FullName), $script:active, $script:prompts) }
     }
     Update-All
     Update-All   # Codex and Gemini runs are matched against the shell calls that the first pass read
@@ -664,11 +734,65 @@ function Show-Agent($w, $x, $y, $width, $height, $tick) {
     Set-Text ($x + 2) ($y + $height - 2) "$age  $($G.Down) $(Format-Count $w.Log.Tokens)  $($w.Log.CallCount) calls" $color ($width - 4)
 }
 
+function Get-TaskOutput($path) {
+    try {
+        $fs = Open-Shared $path
+        try {
+            $n = [int][math]::Min([long]4096, $fs.Length); $whole = $n -eq $fs.Length
+            [void]$fs.Seek(-$n, 'End')
+            $bytes = New-Object byte[] $n
+            $text = [Text.Encoding]::UTF8.GetString($bytes, 0, $fs.Read($bytes, 0, $n))
+        } finally { $fs.Dispose() }
+    } catch { return }
+    $result = @{}
+    $text = $text -replace '\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[ -/]*[@-Z\\-_])', ''
+    $lines = @($text -split '[\r\n]' | ForEach-Object { ($_ -replace '\p{Cc}', '').Trim() } | Where-Object { $_ })
+    if (($whole -or $lines.Count -gt 1) -and $lines[-1] -cmatch '^\[(killed|exited with code (-?\d+))\]$') {
+        $result.State = if ($Matches[1] -eq 'killed') { 'stopped' } elseif ($Matches[2] -eq '0') { 'done' } else { 'failed' }
+        $result.End = [IO.File]::GetLastWriteTimeUtc($path)
+        $lines = @($lines | Select-Object -First ($lines.Count - 1))
+    }
+    if ($lines) { $result.Line = $lines[-1] }
+    $result
+}
+
+function Show-Tasks($width, $y, $count, $tick) {
+    $now = [datetime]::UtcNow
+    for ($i = 0; $i -lt $count; $i++) {
+        if ($i -eq 2 -and $script:visibleTasks.Count -gt 3) {
+            Set-Text 1 $y "$($script:visibleTasks.Count - 2) more background tasks" $Grey ($width - 1)
+            return
+        }
+        $task = $script:visibleTasks[$i]
+        $mark, $color = switch ($task.State) {
+            'running' { $Spin[$tick % $Spin.Count], $Bright.claude }
+            'failed' { $G.Bad, $Red }
+            'stopped' { $G.Pause, $Dim }
+            default { $G.Ok, $Green }
+        }
+        $end = if ($task.End) { $task.End } else { $now }
+        $age = Format-Age ($end - $task.Start)
+        $len = [math]::Min($task.Name.Length, [int]($width / 2))
+        Set-Text 1 $y $mark $color 1
+        Set-Text 3 $y $task.Name $White $len
+        Set-Text ($len + 5) $y $age $Grey $age.Length
+        $x = $len + 7 + $age.Length
+        $line = if ($task.Output) { $task.Output } elseif ($task.State -eq 'running') { 'no output yet' } else { 'no output' }
+        Set-Text $x $y $line $Grey ($width - $x)
+        $y++
+    }
+}
+
 function Update-Frame($width, $height, $tick) {
     $script:canvas = New-Object ObsScreen $width, $height
     if ($width -lt 70 -or $height -lt 12) { Set-Text 0 0 'Make the window at least 71 x 12.' $White $width; return }
 
     $areaH = $height - $(if ($script:inStatusLine) { 2 } else { 3 })
+    if ($script:visibleTasks.Count) {
+        $rows = [math]::Min(3, [math]::Min($areaH - 9, $script:visibleTasks.Count))
+        $areaH -= $rows
+        if ($rows) { Show-Tasks $width ($areaH + 1) $rows $tick }
+    }
     $middle = if ($width -ge 100) { 36 } else { 0 }
     $sideW = [math]::Floor(($width - $middle) / 2)
     $script:room = 2 * (Get-Grid 999 $sideW $areaH).Columns * [math]::Floor($areaH / 3)
@@ -679,7 +803,9 @@ function Update-Frame($width, $height, $tick) {
     Set-Text ($width - $corner.Length - 1) 0 $corner $Green $corner.Length
 
     $running = @($script:workers.Values | Where-Object { (Get-State $_) -eq 'running' }).Count
-    $hubDoing = if ($running -and $script:main.Idle) { 'waiting for agents' } elseif ($script:main.Idle) { 'waiting for you' } elseif ($script:main.Doing) { $script:main.Doing } else { 'thinking' }
+    $hubDoing = if ($running -and $script:main.Idle) { 'waiting for agents' }
+        elseif ($script:main.Idle -and $script:visibleTasks[0].State -eq 'running') { 'waiting for tasks' }
+        elseif ($script:main.Idle) { 'waiting for you' } elseif ($script:main.Doing) { $script:main.Doing } else { 'thinking' }
     $agents = @($script:slots | Select-Object -First $script:room)
     if (-not $script:mainFile) {
         Show-Border 0 1 $width $areaH $G.Hub 'orchestrator' '' $Cyan
@@ -727,11 +853,7 @@ function Update-Frame($width, $height, $tick) {
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
     $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  q quits" } else { 'q quits' }
-    $timers = ''
-    if ($script:mainFile) {
-        if ($script:opened) { $timers = "open $(Format-Minutes ([datetime]::UtcNow - $script:opened))  " }
-        $timers += "worked $(Format-Minutes $script:worked)"
-    }
+    $timers = if ($script:mainFile) { "worked $(Format-Minutes $script:worked)" } else { '' }
     $timersAt = $width - $keys.Length - 8 - $minus.Length - $plus.Length - $timers.Length
     Set-Text 0 ($height - 1) $status $White $width
     if ($status.Length + 2 -le $timersAt) { Set-Text $timersAt ($height - 1) $timers $Grey $timers.Length }
@@ -750,6 +872,7 @@ if (-not $first -and -not $Follow) { throw "No Claude Code session found for pro
 $script:quotas = @(Get-Quotas $CodexRoot)
 if ($first) { Open-Session $first }
 Update-Follow
+if ($script:claudeFile -and $script:tasks.Count) { Update-Tasks }
 
 if ($Once) {
     Update-Frame $Width $Height 0

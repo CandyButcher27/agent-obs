@@ -125,8 +125,8 @@ Every `obs` command opens a tab in the same window. Press Ctrl+Tab for the next 
 | `⠋` `✓` `✗` `○` | working, done, failed, silent for more than 10 minutes |
 | `↓ 7.2k` | output tokens |
 | Green and red lines | code added and removed |
-| `open 1h 20m` | time since this Claude window opened the session. `/clear` and `/resume` start it again. |
-| `worked 45m` | active time over the whole session, also from earlier days. A silence of more than 10 minutes is a break. |
+| Row above the limits or status line | A background command Claude started, how long it ran and its last line of output. `○` means stopped. |
+| `worked 45m` | time Claude and its Claude agents worked across the whole session. Gaps over 10 minutes and time waiting for your next prompt are left out. |
 | `+71 -10` | lines that agents added and removed in this session |
 | Moving dot | a message between the orchestrator and an agent |
 
@@ -139,6 +139,16 @@ When an agent ends:
 - **You stopped Claude:** an agent that then writes nothing for a minute leaves too.
 
 If you use `/resume` in the Claude pane, the live view moves to that session.
+
+## Jobs that run elsewhere
+
+A job on Kaggle, GitHub Actions or a server shows up only while a local command watches it.
+Paste this into `~/.claude/CLAUDE.md` to have Claude start one.
+
+```
+When you start a remote job, run a local background command to watch it.
+Print the job status every minute and stop watching when the job ends.
+```
 
 ## Status line
 

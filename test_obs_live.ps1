@@ -23,6 +23,7 @@ try {
         @{ type = 'user'; timestamp = At 0; origin = @{ kind = 'human' }; message = @{ content = 'port the shop to rust' } },
         (Use 5 'b1' 'Bash' @{ command = 'bash agents.sh implement wt spec.md out' }),
         (Use 60 's1' 'SendMessage' @{ to = 'a2'; summary = 'use the new schema' }),
+        @{ type = 'api-request-blob'; message = @{ content = '<task-notification> <tool-use-id>toolu_9</tool-use-id> <status>completed</status></task-notification>' } },   # no timestamp
         @{ type = 'user'; timestamp = At 90; origin = @{ kind = 'task-notification' }
             message = @{ content = '<task-notification> <tool-use-id>toolu_3</tool-use-id> <status>killed</status></task-notification>' } }
     )
@@ -61,7 +62,14 @@ try {
     if ($frame -match 'other-session') { throw 'shows a run of another session' }
     $seconds = New-Object 'Collections.Generic.SortedSet[long]'
     foreach ($m in 32, 0, 5, 30) { [void]$seconds.Add($m) }
-    if ([ObsTime]::Worked($seconds, 10) -ne 7) { throw 'counts a break as work' }
+    $prompts = New-Object 'Collections.Generic.HashSet[long]'
+    [void]$prompts.Add(30)
+    if ([ObsTime]::Worked($seconds, $prompts, 10, $false) -ne 7) { throw 'counts a break as work' }
+    if ([ObsTime]::Worked($seconds, $prompts, 600, $false) -ne 7) { throw 'counts waiting for a prompt' }
+    [ObsTime]::Add($t0, '{"type":"assistant","input":{"type":"user"}}', $seconds, $prompts)
+    if ($prompts.Count -ne 1) { throw 'tool input counted as a prompt' }
+    [ObsTime]::Add($t0, '{"type":"user"}', $seconds, $prompts)
+    if ($prompts.Count -ne 1) { throw 'prompt erased work in the same second' }
     # A short window: every agent still has a box.
     $small = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 150 -Height 18) -join "`n"
     foreach ($name in @(1..7 | ForEach-Object { "claude-$_" }) + 'codex-1', 'gemini-1') { if ($small -notmatch "$([char]0x2731) $name ") { throw "no box for $name in a short window`n$small" } }
@@ -88,10 +96,72 @@ try {
     [void](New-Item -ItemType Directory -Force (Split-Path $state))
     [IO.File]::WriteAllText($state, '{"pid":123,"sessionId":"not-there-yet"}')
     [void](. "$PSScriptRoot\obs-live.ps1" -Once -Follow 'not-there-yet' -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini")
-    [IO.File]::WriteAllText($state, ('{"pid":123,"sessionId":"s1","startedAt":1,"sessionSince":' + [DateTimeOffset]::UtcNow.AddMinutes(-125).ToUnixTimeMilliseconds() + '}'))
+    [IO.File]::WriteAllText($state, '{"pid":123,"sessionId":"s1"}')
     Update-Follow
     if ($script:mainFile.BaseName -ne 's1' -or -not $script:workers.Count) { throw 'did not follow /resume' }
-    Update-Frame 170 40 0
-    if ($script:canvas.Plain(39) -notmatch 'open 2h 05m  worked \dm') { throw "wrong open time: $($script:canvas.Plain(39))" }
+    $script:claudeFile = $null
+    Reset-View
+    $script:mainFile = Get-Item "$root\claude\C--demo-shop\s1.jsonl"
+    $script:main = New-Reader $script:mainFile.FullName
+    [IO.File]::WriteAllText($state, "old`r$([char]27)[32m42%$([char]27)[0m`r`n ")
+    $rows = @(@{ type = 'user'; timestamp = At 0; message = @{ content = 'go' } })
+    $rows += @{ type = 'queue-operation'; timestamp = At 11; content = '<task-notification><tool-use-id>u1</tool-use-id><status>completed</status>' }
+    foreach ($n in 1..4) {
+        $rows += Use $n "u$n" 'PowerShell' @{ command = "job$n" }
+        $rows += @{ type = 'user'; timestamp = At ($n + 1); message = @{ content = @(@{ type = 'tool_result'; tool_use_id = "u$n"; content = 'started' }) }
+            toolUseResult = @{ backgroundTaskId = "b$n"; backgroundOutputPath = $state } }
+    }
+    $rows += @{ type = 'attachment'; timestamp = At 12; content = '<task-notification><tool-use-id>u2</tool-use-id><status>failed</status>' }
+    $rows += Use 13 'stop' 'TaskStop' @{ task_id = 'b3' }
+    $rows += @{ type = 'assistant'; timestamp = At 15; message = @{ stop_reason = 'end_turn'; content = @() } }
+    Save $script:main.Path $rows
+    Read-ClaudeLines $script:main $null
+    Update-Tasks
+    Update-Frame 120 20 0
+    if ($script:canvas.Plain(1) -notmatch 'waiting for tasks' -or $script:canvas.Plain(16) -notmatch 'job4 +\dm \d\ds +42%$') { throw 'missing running task or output' }
+    if ($script:canvas.Plain(17) -notmatch 'job2 +0m 10s' -or $script:visibleTasks.Count -ne 2) { throw 'wrong linger or failure' }
+    if ($script:tasks.u1.State -ne 'done' -or $script:tasks.u1.End -ne (ConvertTo-Time (At 11))) { throw 'wrong completion' }
+    if ($script:tasks.u3.State -ne 'stopped' -or $script:tasks.u3.End -ne (ConvertTo-Time (At 13))) { throw 'wrong stop' }
+    $Linger = 9999
+    Update-Tasks
+    Update-Frame 120 20 0
+    if ($script:canvas.Plain(17) -notmatch '2 more background tasks') { throw 'missing task count' }
+    [IO.File]::AppendAllText($script:main.Path, "$next`n")
+    Read-ClaudeLines $script:main $null
+    if ([ObsTime]::Worked($script:active, $script:prompts, 600, $false) -ne 15) { throw 'wrong incremental work time' }
+    $Linger = 5
+    Update-Tasks
+    if ($script:visibleTasks.Count -ne 1 -or $script:visibleTasks[0].Id -ne 'b4') { throw 'wrong tasks after prompt' }
+    $task = $script:tasks.u4
+    [IO.File]::WriteAllText($state, '')
+    $task.ReadAt = [datetime]::MinValue
+    Update-Tasks
+    Update-Frame 120 20 0
+    if ($script:canvas.Plain(17) -notmatch 'no output yet$') { throw 'wrong empty running row' }
+    [IO.File]::WriteAllText($state, "[killed]`nmore [exited with code 0]")
+    $task.ReadAt = [datetime]::MinValue
+    Update-Tasks
+    if ($task.State -ne 'running' -or $task.Output -ne 'more [exited with code 0]') { throw 'matched a partial or earlier mark' }
+    $script:claudeFile = "$PID.json"
+    Update-Tasks
+    if ($task.State -ne 'stopped' -or $task.End -ne $task.Result) { throw 'task outlived its Claude' }
+    $script:claudeFile = $null
+    [IO.File]::WriteAllText($state, '[killed]')
+    $script:tasks.u4 = @{ Path = $state; State = 'running'; ReadAt = [datetime]::MinValue; Start = $t0; Name = 'job4' }
+    Update-Tasks
+    Update-Frame 120 20 0
+    if ($script:canvas.Plain(17) -notmatch 'no output$') { throw 'wrong empty stopped row' }
+    foreach ($case in @{'[exited with code 0]'='done'; '[exited with code 1]'='failed'; '[killed]'='stopped'}.GetEnumerator()) {
+        $task = $script:tasks.u4 = @{ Path = $state; State = 'running'; ReadAt = [datetime]::MinValue; Start = $t0; Name = 'job4' }
+        [IO.File]::WriteAllText($state, "progress`r`n$($case.Key)`n `n")
+        Update-Tasks
+        if ($task.State -ne $case.Value -or $task.End -ne [IO.File]::GetLastWriteTimeUtc($state) -or $task.Output -ne 'progress') { throw "wrong end for $($case.Key)" }
+        $script:notices.u4 = @{ Status = 'failed'; Time = $t0 }
+        Set-TaskNotice 'u4'
+        $task.ReadAt = [datetime]::MinValue
+        [IO.File]::WriteAllText($state, 'changed')
+        Update-Tasks
+        if ($task.State -ne $case.Value -or $task.Output -ne 'progress') { throw 'finished task changed' }
+    }
     'ok'
 } finally { if (-not $KeepIn -and (Test-Path $root)) { Remove-Item -Recurse -Force $root } }
