@@ -25,7 +25,7 @@ function Open-Workspace([string]$path) {
     $id = [guid]::NewGuid()
     # In a wt command line, ";" starts the next pane.
     Start-Process wt -ArgumentList ("-w new --maximized -d `"$path`" --title obs powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\obs-live.ps1`" -Follow $id " +
-        "; split-pane -H --size 0.35 -d `"$path`" claude --session-id $id")
+        "; split-pane -H --size 0.48 -d `"$path`" claude --session-id $id")
 }
 
 if ($Choose) {

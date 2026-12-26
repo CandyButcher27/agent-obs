@@ -4,14 +4,13 @@
 
 `obs` opens one Windows Terminal window. You type to Claude Code in the lower pane. The upper pane shows every agent that Claude starts, each with its own live log.
 
-![Live view: five agents with their logs around the orchestrator, a clock, messages and usage limits](docs/live-view.png)
+![Live view: five agents with their logs around the orchestrator, a clock and usage limits](docs/live-view.png)
 
 <sub>The upper pane, drawn from sample data.</sub>
 
 ## What you get
 
 - **A box for each agent:** role, task, tool calls, code changes, errors, time, output tokens
-- **Messages** between you, Claude and the agents
 - **Usage left** in your 5-hour and weekly limits
 - **Cost** of the session at Claude API prices
 - **Codex and Gemini** (`agy`) runs too, when Claude starts them from its shell
@@ -77,11 +76,9 @@ Press `q` in the live view to close it. Click a pane, or press Alt and an arrow 
 
 Boxes shrink as more agents start. The smallest ones show only the name, time and task.
 
-An agent leaves the screen 5 seconds after it finishes; its result stays in the messages. `obs watch -Linger 60` keeps it for 60 seconds. If you stop Claude, an agent that then writes nothing for a minute leaves too.
+An agent leaves the screen 5 seconds after it is done. `obs watch -Linger 60` keeps it for 60 seconds. A failed agent stays until your next message to Claude. If you stop Claude, an agent that then writes nothing for a minute leaves too.
 
 The view follows `/resume` and `/clear` in the Claude pane.
-
-A window of 160 columns or more has the big clock and a message column on the right. A smaller one has a small clock and puts the messages below.
 
 ## Show Claude usage limits
 
@@ -116,7 +113,7 @@ Codex limits come from its latest log, Gemini limits from `agy usage`. Neither n
 | "Type to Claude in the pane below" does not go away | Send Claude a first message. Its log starts only then. |
 | No agent boxes | Claude is working alone. Ask it for subagents. |
 | `claude unknown` | See [Show Claude usage limits](#show-claude-usage-limits) |
-| "Make the window at least 71 x 20" | Enlarge the window, or drag the line between the panes down |
+| "Make the window at least 71 x 12" | Enlarge the window, or drag the line between the panes down |
 
 ## Known limits
 
