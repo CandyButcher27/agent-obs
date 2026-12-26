@@ -23,6 +23,9 @@ function Open-Workspace([string]$path) {
     $path = (Resolve-Path -LiteralPath $path).ProviderPath.TrimEnd('\')
     if ($path -match '^[A-Za-z]:$') { $path += '\.' }   # "C:\" would escape the quote that follows it
     $id = [guid]::NewGuid()
+    # The new window inherits these from the program that opened it, such as an AI agent's shell. Claude Code would then be all white.
+    Remove-Item Env:NO_COLOR, Env:FORCE_COLOR -ErrorAction Ignore
+    if ($env:TERM -eq 'dumb') { Remove-Item Env:TERM }
     # "obs" and "obs claude" are the look that install.ps1 adds. Without it, wt uses the default profile.
     # In a wt command line, ";" starts the next pane.
     Start-Process wt -ArgumentList ("-w new --maximized -p obs -d `"$path`" --title obs powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\obs-live.ps1`" -Follow $id " +
