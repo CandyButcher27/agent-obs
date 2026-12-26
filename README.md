@@ -1,36 +1,29 @@
 # agent-obs
 
-A Windows Terminal workspace for Claude Code. You type to Claude in the lower pane. The upper pane shows every agent it starts, with its own log, plus their messages, a clock, cost and what is left of your usage limits.
+**See what every AI agent is doing while you talk to Claude Code.**
 
-It also shows Codex and Gemini (`agy`) runs that Claude starts from its shell.
+`obs` opens one Windows Terminal window. You type to Claude Code in the lower pane. The upper pane shows every agent that Claude starts, each with its own live log.
 
-```
- ❯ port the shop to rust                                                                             demo-shop  5:42 PM
-┌─ ✱ claude-2 ──────────────── debugger ─┐                                    ┌─ ✱ claude-4 ───────────────── patcher ─┐
-│ queue service                          │                                    │ part 4                                 │
-│ ● Bash(Run queue tests)                │·                                  ·│ ● Edit(f4.rs)                          │
-│   └ Exit code 1                        │                                    │                                        │
-│   └ queue broke                        │  ·   ┌─ ◆ orchestrator ─────┐   ·  │                                        │
-│ ⠋ 2m 53s  ↓ 1.5k  1 calls              │     ·│ 3 working            │·     │ ⠋ 2m 40s  ↓ 1.5k  1 calls              │
-└────────────────────────────────────────┘ · · ·│ 4 agents in all      │· · · └────────────────────────────────────────┘
-┌─ ✱ claude-7 ───────────────── patcher ─┐     ·│ ↓ 3.0k  2 calls      │·     ┌─ ✱ claude-1 ───────────────── builder ─┐
-│ part 7                                 │      │ waiting for agents   │      │ billing service                        │
-│ ● Edit(f7.rs)                          │  ·   └──────────────────────┘   ·  │ ● Edit(bill.rs)                        │
-│                                        │                                    │   - old line                           │
-│                                        │·                                  ·│   + new line                           │
-│ ⠋ 2m 37s  ↓ 1.5k  1 calls              │                                    │ ✓ 0m 30s  ↓ 3.0k  1 calls              │
-└────────────────────────────────────────┘                                    └────────────────────────────────────────┘
-── messages ────────────────────────────────────────────────────────────────────────────────────────────────────────────
- 17:40:10  claude-1 → orchestrator      billing ported all green
- 17:40:30  orchestrator → claude-2      use the new schema
- LEFT  claude 5h 70% (1h 47m) week 61% (2d 4h)   codex 5h 90% (3h 10m) week 88% (6d 11h)   gemini week 45% (4d 5h)
-```
+![Live view: five agents with their logs around the orchestrator, a clock, messages and usage limits](docs/live-view.png)
+
+<sub>The upper pane, drawn from sample data.</sub>
+
+## What you get
+
+- **A box for each agent:** role, task, tool calls, code changes, errors, time, output tokens
+- **Messages** between you, Claude and the agents
+- **Usage left** in your 5-hour and weekly limits
+- **Cost** of the session at Claude API prices
+- **Codex and Gemini** (`agy`) runs too, when Claude starts them from its shell
+- **A report** on success rate, latency, retries, tools, tokens and cost for any number of days
+
+It is plain PowerShell. It reads the log files that these tools already write, so your agents run exactly as before.
 
 ## Requirements
 
-- Windows with Windows PowerShell 5.1 and Windows Terminal (`wt`)
-- [Claude Code](https://code.claude.com)
-- Optional: Codex CLI, Gemini through `agy`
+- Windows with Windows PowerShell 5.1 (included in Windows) and [Windows Terminal](https://aka.ms/terminal)
+- [Claude Code](https://code.claude.com), signed in
+- Optional: Codex CLI, Gemini through `agy`, Node.js for the Claude usage limits
 
 ## Install
 
@@ -40,54 +33,112 @@ cd agent-obs
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-This adds one small file, `obs.cmd`, to a folder that is already on your PATH. To uninstall, delete that file and this folder.
+This adds one small file, `obs.cmd`, to a folder that is already on your PATH. If you move the `agent-obs` folder, run `install.ps1` again.
 
-### Claude usage limits
+## Try it
 
-Claude Code gives its limits only to the status line, so this part needs one manual step and Node.js. Without it, Claude's limits show as `unknown`.
+1. Press Win+R, type `obs`, press Enter and pick a project. In a terminal, `obs` uses the current folder.
+2. In the lower pane, type:
 
-- No status line yet: add this to `~/.claude/settings.json`, with your own path.
+   ```
+   Start two subagents in parallel. One lists the main folders of this project, the other finds the largest file. Then summarise both.
+   ```
 
-  ```json
-  "statusLine": { "type": "command", "command": "node C:/path/to/agent-obs/save-limits.js" }
-  ```
+3. Two boxes appear in the upper pane and fill with their logs. Each gets a check mark when its agent is done.
 
-- You have a Node status line script: add `require('C:/path/to/agent-obs/save-limits.js')(data.rate_limits)`, where `data` is the parsed input.
+Claude decides when to start agents and does small tasks alone. Ask for subagents when you want them.
 
-## Use
+## Commands
 
 | Command | Opens |
 |---|---|
-| `obs` | Claude Code with the live view above it. In Win+R it asks for the project. |
+| `obs` | Claude Code with the live view above it |
 | `obs C:\my\project` | the same, for that folder |
 | `obs watch` | only the live view, for the most recently active session |
 | `obs watch -Project name` | the same, for one project |
-| `obs report -Days 7` | success and failure, latency, retries, time by phase, agents, tools, tokens and cost |
+| `obs watch -AllRuns` | also Codex and Gemini runs that this session did not start |
+| `obs report -Days 7` | the report |
 
-Claude decides when to start agents. Ask for subagents if you want them.
+Press `q` in the live view to close it. Click a pane, or press Alt and an arrow key, to move between the two.
 
-## How it works
+## Read the screen
 
-Claude Code, Codex and `agy` write a log file for every session. The scripts read those files about once a second and draw them. They add no hooks and do not change how your agents run.
+| Sign | Meaning |
+|---|---|
+| Orange, green, purple box | Claude, Codex, Gemini agent. The color is darker once the agent has stopped. |
+| `⠋` `✓` `✗` `○` | working, done, failed, silent for more than 10 minutes |
+| `↓ 7.2k` | output tokens |
+| Green and red lines | code added and removed |
+| Moving dot | a message on its way |
 
-Your logs stay on your machine. The only outside call is `agy usage`, every 10 minutes, if `agy` is installed.
+A window of 160 columns or more has the big clock and a message column on the right. A smaller one has a small clock and puts the messages below.
 
-## Limits
+## Show Claude usage limits
+
+Claude Code gives its limits only to the status line, so this needs one manual step. Without it, `claude` shows `unknown`.
+
+**No status line yet:** add this to `~/.claude/settings.json`, with your own path.
+
+```json
+"statusLine": { "type": "command", "command": "node C:/path/to/agent-obs/save-limits.js" }
+```
+
+**You have a Node status line script:** add this line, where `data` is the parsed input.
+
+```js
+require('C:/path/to/agent-obs/save-limits.js')(data.rate_limits)
+```
+
+Codex limits come from its latest log, Gemini limits from `agy usage`. Neither needs setup.
+
+## Privacy
+
+- Your logs stay on your machine. There is no telemetry.
+- The only outside call is `agy usage`, every 10 minutes, if `agy` is installed.
+- It writes two small files with usage numbers: `~/.claude/usage-limits.json` and `%LOCALAPPDATA%\obs\gemini-usage.txt`.
+- The screen shows prompts, commands and code. Think of that before you share a screenshot.
+
+## Problems
+
+| You see | Do this |
+|---|---|
+| `obs` is not recognized | Run `install.ps1` again, then open a new terminal |
+| "Type to Claude in the pane below" does not go away | Send Claude a first message. Its log starts only then. |
+| No agent boxes | Claude is working alone. Ask it for subagents. |
+| `claude unknown` | See [Show Claude usage limits](#show-claude-usage-limits) |
+| "Make the window at least 71 x 20" | Enlarge the window, or drag the line between the panes down |
+
+## Known limits
 
 - The log formats are not documented and can change with any update of these tools.
 - "Completed" means that a run ended normally, not that its answer was right.
-- Codex and Gemini logs do not name the Claude session that started them. A run is matched to a shell command that names `codex`, `agy` or `agents.sh` at most 2 minutes earlier. `obs watch -AllRuns` shows all recent runs.
-- Phases in the report are guessed from the tool and the command.
-- Cost uses Claude API prices from 2026-12-26 (in `quota.ps1`). It is not your subscription bill.
+- Codex and Gemini logs do not name the Claude session that started them. A run is matched to a shell command that names `codex`, `agy` or `agents.sh` at most 2 minutes earlier.
+- A code change is shown from its first to its last changed line, so equal lines in between can show as removed and added.
+- Cost and call totals can be too low for very long sessions. The live view reads only the last 8 MB of each log.
+- Cost uses Claude API prices from 2026-12-26, listed in `quota.ps1`. It is not your subscription bill.
 - At most 10 agents fit on the screen, fewer in a short window.
 
-## Tests
+## Uninstall
+
+Run `where.exe obs` to find `obs.cmd`, and delete that file. Then delete the `agent-obs` folder and the two files under [Privacy](#privacy). If you changed your status line, undo that as well.
+
+## Contribute
+
+Issues and pull requests are welcome. Please run both checks first:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File test_obs.ps1
 powershell -ExecutionPolicy Bypass -File test_obs_live.ps1
 ```
 
+| File | Does |
+|---|---|
+| `obs-start.ps1` | opens the window with both panes |
+| `obs-live.ps1` | the live view |
+| `obs.ps1` | the report |
+| `quota.ps1` | prices and usage limits |
+| `save-limits.js` | keeps the limits that Claude Code gives to the status line |
+
 ## License
 
-MIT
+[MIT](LICENSE). This project is not affiliated with Anthropic, OpenAI or Google.
