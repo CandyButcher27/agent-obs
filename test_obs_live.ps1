@@ -12,7 +12,7 @@ function Use($s, $id, $name, $in) {
     @{ type = 'assistant'; timestamp = At $s; message = @{ id = "m$id"; model = 'claude-opus-5-6'; usage = @{ output_tokens = 1500 }; stop_reason = 'tool_use'; content = @(@{ type = 'tool_use'; id = $id; name = $name; input = $in }) } }
 }
 function Agent($n, $role, $task, $finished, $rows) {
-    Save "$root\claude\C--demo-shop\s1\subagents\agent-a$n.jsonl" $rows
+    Save "$root\claude\C--demo-shop\s1\subagents\agent-a$n.jsonl" (@(@{ type = 'attachment'; timestamp = At -3600 }) + $rows)
     $meta = @{ agentType = $role; description = $task; toolUseId = "toolu_$n" }
     if ($finished) { $meta.finished = $true }
     [IO.File]::WriteAllText("$root\claude\C--demo-shop\s1\subagents\agent-a$n.meta.json", ($meta | ConvertTo-Json))
@@ -53,11 +53,12 @@ try {
     # Clock and messages are on the right, so a message is "from > to" with its text on the next line.
     foreach ($want in 'you . orchestrator\s*\n.*port the shop', 'orchestrator . claude-2\s*\n.*use the new schema', 'claude-1 . orchestrator\s*\n.*billing ported all green',
         'claude-3 . orchestrator\s*\n.*ended: killed', 'codex-1 . orchestrator\s*\n.*spec done', 'orchestrator . gemini-1\s*\n.*Review the diff', 'gemini-1 . orchestrator\s*\n.*two bugs found',
-        'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '9 agents', '1\.5k +1 calls', '\+1 -1', 'prices \$0\.30 ', 'clock') {
+        'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '9 agents', '1\.5k +1 calls', '\+1 -1', 'prices \$0\.30 ', 'clock', '0m 30s') {
         if ($frame -notmatch $want) { throw "missing: $want`n$frame" }
     }
     if ($frame -match '[+-] (same|end)') { throw 'shows an unchanged line as a change' }
     foreach ($n in 2, 4, 5, 6, 7) { if ($frame -notmatch "$([char]0x2731) claude-$n ") { throw "working agent claude-$n has no box`n$frame" } }
+    if ($frame -match '\dh \d\dm +.{0,4}1\.5k') { throw "counts time from before an agent began`n$frame" }
     if ($frame -match 'other-session') { throw 'shows a run of another session' }
     # A short window: every agent still has a box.
     $small = (& "$PSScriptRoot\obs-live.ps1" -Once -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 150 -Height 22) -join "`n"
@@ -75,5 +76,13 @@ try {
     if ($empty -match "$([char]0x2731) (claude|codex|gemini)-[2-7] ") { throw "stopped agents still on the screen`n$empty" }
     $wait = (& "$PSScriptRoot\obs-live.ps1" -Once -Follow 'not-there-yet' -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini") -join "`n"
     if ($wait -notmatch 'Type to Claude in the pane below') { throw "no start screen`n$wait" }
+    # /resume in the Claude pane: the view goes to the resumed session at once.
+    $state = "$root\sessions\123.json"
+    [void](New-Item -ItemType Directory -Force (Split-Path $state))
+    [IO.File]::WriteAllText($state, '{"pid":123,"sessionId":"not-there-yet"}')
+    [void](. "$PSScriptRoot\obs-live.ps1" -Once -Follow 'not-there-yet' -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini")
+    [IO.File]::WriteAllText($state, '{"pid":123,"sessionId":"s1"}')
+    Update-Follow
+    if ($script:mainFile.BaseName -ne 's1' -or -not $script:workers.Count) { throw 'did not follow /resume' }
     'ok'
 } finally { if (-not $KeepIn -and (Test-Path $root)) { Remove-Item -Recurse -Force $root } }

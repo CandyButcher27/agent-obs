@@ -101,6 +101,7 @@ function Get-FirstTime($path) {
     $r = New-Object IO.StreamReader (Open-Shared $path)
     try {
         for ($i = 0; $i -lt 20 -and $null -ne ($line = $r.ReadLine()); $i++) {
+            if ($line.Contains('"type":"attachment"')) { continue }   # can carry a time from before the agent began
             $m = $rxTime.Match($line)
             if ($m.Success) { return ConvertTo-Time $m.Groups[1].Value }
         }
@@ -438,8 +439,21 @@ function Open-Session($file) {
     Update-All   # Codex and Gemini runs are matched against the shell calls that the first pass read
 }
 
+# Claude Code keeps the current session of each window in sessions\<process id>.json, so /resume and /clear show there.
+function Update-Follow {
+    if (-not $Follow) { return }
+    if (-not $script:claudeFile) {
+        $script:claudeFile = Get-ChildItem -Path "$(Split-Path $ClaudeRoot)\sessions\*.json" -File -ErrorAction Ignore |
+            Where-Object { try { [IO.File]::ReadAllText($_.FullName).Contains("`"sessionId`":`"$Follow`"") } catch { $false } } | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $script:claudeFile) { return }
+    try { $now = $json.DeserializeObject([IO.File]::ReadAllText($script:claudeFile))['sessionId'] } catch { return }   # half written, or Claude was closed
+    if ($now -and $now -ne $Follow) { $script:Follow = $now; Reset-View; Switch-Session }
+}
+
 function Switch-Session {
     if (-not $script:mainFile) { $new = Find-Session; if ($new) { Open-Session $new }; return }
+    if ($script:claudeFile) { return }
     $last = @($script:main.Last) + @($script:workers.Values | ForEach-Object { $_.Log.Last }) | Where-Object { $_ } | Sort-Object | Select-Object -Last 1
     if ($last -and ([datetime]::UtcNow - $last).TotalSeconds -lt 60) { return }
     $newest = Find-Session
@@ -648,11 +662,13 @@ function Update-Frame($width, $height, $tick) {
 }
 
 # ---------- run ----------
+$script:claudeFile = $null
 Reset-View
 $first = Find-Session
 if (-not $first -and -not $Follow) { throw "No Claude Code session found for project '*$Project*' and session '$Session*' in $ClaudeRoot." }
 $script:quotas = @(Get-Quotas $CodexRoot)
 if ($first) { Open-Session $first }
+Update-Follow
 
 if ($Once) {
     Update-Frame $Width $Height 0
@@ -669,7 +685,7 @@ try {
     $shown = @{}; $tick = 0; $size = ''; $read = [datetime]::UtcNow; $slow = $asked = [datetime]::MinValue
     while ($true) {
         if ([Console]::KeyAvailable -and [Console]::ReadKey($true).KeyChar -eq 'q') { break }
-        if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { if (-not $script:mainFile) { Switch-Session }; Update-All; $read = [datetime]::UtcNow }
+        if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { Update-Follow; if (-not $script:mainFile) { Switch-Session }; Update-All; $read = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $asked).TotalMinutes -ge 10) { Start-GeminiQuota; $asked = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $slow).TotalSeconds -ge 15) {
             $script:quotas = @(Get-Quotas $CodexRoot)
