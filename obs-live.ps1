@@ -25,6 +25,7 @@ if (-not ('ObsScreen' -as [type])) {
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 public class ObsScreen {
     readonly int w, h; readonly char[] cells; readonly int[] colors;
@@ -71,6 +72,74 @@ public static class ObsTime {
         long sum = 0, last = long.MinValue / 2;
         foreach (long s in seconds) { if (s - last <= maxGap) sum += s - last; last = s; }
         return sum;
+    }
+}
+// Windows Terminal cannot drag the line between two panes (microsoft/terminal#992). A drag on the last row of the live view
+// presses its resize keys instead, Alt+Shift+Up and Down. Each press moves the line 5% of the tab.
+public static class ObsInput {
+    [StructLayout(LayoutKind.Explicit, Size = 20)] struct Record {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(4)] public int KeyDown; [FieldOffset(14)] public char Char;
+        [FieldOffset(6)] public short Row; [FieldOffset(8)] public uint Buttons; [FieldOffset(16)] public uint Flags;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr h, out uint mode);
+    [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint mode);
+    [DllImport("kernel32.dll")] static extern bool GetNumberOfConsoleInputEvents(IntPtr h, out uint n);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "ReadConsoleInputW")] static extern bool ReadConsoleInput(IntPtr h, out Record r, uint size, out uint n);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+    static IntPtr input, window; static uint oldMode; static bool dragging; static int from, moved;
+
+    public static void Start(bool mouse) {
+        input = GetStdHandle(-10);
+        if (!GetConsoleMode(input, out oldMode)) throw new InvalidOperationException("The live view needs a terminal.");
+        if (mouse) SetConsoleMode(input, (oldMode | 0x90) & ~0x40u);   // mouse input on, text selection by mouse off
+    }
+    public static void Stop() { SetConsoleMode(input, oldMode); }
+
+    static void Press(byte arrow, bool shift) {
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); if (shift) keybd_event(0x10, 0, 0, UIntPtr.Zero);
+        keybd_event(arrow, 0, 1, UIntPtr.Zero); keybd_event(arrow, 0, 3, UIntPtr.Zero);
+        if (shift) keybd_event(0x10, 0, 2, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    }
+
+    // Waits, but returns early to redraw after a step of a drag. True: q was pressed.
+    public static bool Wait(int ms) {
+        var clock = System.Diagnostics.Stopwatch.StartNew(); Point p; Rect r; uint n;
+        do {
+            while (GetNumberOfConsoleInputEvents(input, out n) && n > 0) {
+                Record e;
+                if (!ReadConsoleInput(input, out e, 1, out n)) break;
+                if (e.Type == 1 && e.KeyDown != 0 && (e.Char == 'q' || e.Char == 'Q')) return true;
+                if (e.Type != 2 || dragging || e.Flags != 0 || (e.Buttons & 1) == 0 || e.Row < Console.WindowTop + Console.WindowHeight - 1) continue;
+                window = GetForegroundWindow();
+                var name = new StringBuilder(64); GetClassName(window, name, 64);
+                if (name.ToString() != "CASCADIA_HOSTING_WINDOW_CLASS" || !GetCursorPos(out p)) continue;
+                dragging = true; from = p.Y; moved = 0;
+            }
+            if (dragging) {
+                if (GetForegroundWindow() != window) dragging = false;   // never press keys in another program
+                else if (GetAsyncKeyState(1) >= 0 && GetAsyncKeyState(2) >= 0) {   // 2: swapped mouse buttons
+                    dragging = false;
+                    Press(0x28, false);   // Alt+Down: back to Claude, or the next "q" typed there would end the live view
+                } else if (GetCursorPos(out p) && GetWindowRect(window, out r)) {
+                    int height = r.Bottom - r.Top, y = Math.Min(p.Y, r.Bottom - (int)(height * 0.15));   // leaves room for Claude
+                    int want = (int)Math.Round((y - from) / (height * 0.047));   // 5% of the window without its title bar
+                    if (want > moved) { moved++; Press(0x28, true); System.Threading.Thread.Sleep(40); return false; }
+                    if (want < moved && Console.WindowHeight >= 14) { moved--; Press(0x26, true); System.Threading.Thread.Sleep(40); return false; }
+                }
+            }
+            System.Threading.Thread.Sleep(20);
+        } while (clock.ElapsedMilliseconds < ms);
+        return false;
     }
 }
 '@
@@ -654,17 +723,18 @@ function Update-Frame($width, $height, $tick) {
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
+    $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  q quits" } else { 'q quits' }
     $timers = ''
     if ($script:mainFile) {
         if ($script:opened) { $timers = "open $(Format-Minutes ([datetime]::UtcNow - $script:opened))  " }
         $timers += "worked $(Format-Minutes $script:worked)"
     }
-    $timersAt = $width - 15 - $minus.Length - $plus.Length - $timers.Length
+    $timersAt = $width - $keys.Length - 8 - $minus.Length - $plus.Length - $timers.Length
     Set-Text 0 ($height - 1) $status $White $width
     if ($status.Length + 2 -le $timersAt) { Set-Text $timersAt ($height - 1) $timers $Grey $timers.Length }
-    Set-Text ($width - 12 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
-    Set-Text ($width - 11 - $minus.Length) ($height - 1) $minus $Red $minus.Length
-    Set-Text ($width - 7) ($height - 1) 'q quits' $Dim 7
+    Set-Text ($width - $keys.Length - 5 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
+    Set-Text ($width - $keys.Length - 4 - $minus.Length) ($height - 1) $minus $Red $minus.Length
+    Set-Text ($width - $keys.Length) ($height - 1) $keys $Dim $keys.Length
 }
 
 # ---------- run ----------
@@ -686,13 +756,13 @@ if ($Once) {
     return
 }
 
+[ObsInput]::Start([bool]$Follow)   # only obs-start.ps1 puts a second pane below
 $oldEncoding = [Console]::OutputEncoding
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 [Console]::Write("$Esc[?1049h$Esc[?25l$Esc[2J")
 try {
     $shown = @{}; $tick = 0; $size = ''; $read = [datetime]::UtcNow; $slow = $asked = [datetime]::MinValue
     while ($true) {
-        if ([Console]::KeyAvailable -and [Console]::ReadKey($true).KeyChar -eq 'q') { break }
         if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { Update-Follow; if (-not $script:mainFile) { Switch-Session }; Update-All; $read = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $asked).TotalMinutes -ge 10) { Start-GeminiQuota; $asked = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $slow).TotalSeconds -ge 15) {
@@ -711,9 +781,10 @@ try {
         [Console]::Write($out.ToString())
         $tick++
         # Fast frames only while a message travels, to keep CPU use low.
-        Start-Sleep -Milliseconds $(if (@($script:slots | Where-Object { $_ -and $_.Pulse }).Count) { 100 } else { 500 })
+        if ([ObsInput]::Wait($(if (@($script:slots | Where-Object { $_ -and $_.Pulse }).Count) { 100 } else { 500 }))) { break }
     }
 } finally {
     [Console]::Write("$Esc[0m$Esc[?25h$Esc[?1049l")
     [Console]::OutputEncoding = $oldEncoding
+    [ObsInput]::Stop()
 }

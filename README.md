@@ -113,6 +113,8 @@ Claude decides when to start agents and does small tasks alone. Ask for subagent
 
 Press `q` in the live view to close it. Click a pane, or press Alt and an arrow key, to move between the two.
 
+To resize the panes, drag the last row of the live view, marked `drag ↕`, up or down. Or hold Alt+Shift and press the up or down arrow. The line moves in steps of 5%, and both panes adapt to their new size. The red line itself does not react to the mouse, because Windows Terminal does not support that yet. To select text in the live view, hold Shift while you drag.
+
 Every `obs` command opens a tab in the same window. Press Ctrl+Tab for the next tab, or Ctrl+Alt and a number for a certain one. Drag a tab out to give it its own window.
 
 ## Read the screen
@@ -178,7 +180,7 @@ Claude Code gives its limits only to the status line. Without one of these two, 
 | No agent boxes | Claude is working alone. Ask it for subagents. |
 | Claude Code is all white in a normal terminal | Run `Remove-Item Env:NO_COLOR, Env:FORCE_COLOR, Env:TERM -ErrorAction Ignore`, then start `claude` again |
 | `claude unknown` | See [Status line](#status-line) |
-| "Make the window at least 71 x 12" | Enlarge the window, or drag the line between the panes down |
+| "Make the window at least 71 x 12" | Enlarge the window, or press Alt+Shift+Down to make the live view larger |
 
 ## Known limits
 
