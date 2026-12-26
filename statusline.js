@@ -120,12 +120,12 @@ function limit(name, used, resets) {
   return `${dim(name)} ${color(left > 50 ? 114 : left >= 20 ? 221 : 203, left + '%')}${over ? '' : dim(` (${until(resets)})`)}`;
 }
 
-// Says "used", because the limits next to it show what is left. Claude Code sends no percentage before the first answer.
+// This is what is used, unlike the limits next to it, which show what is left. Claude Code sends no percentage before the first answer.
 function context(c) {
   if (c?.used_percentage == null) return [];
   const used = Math.round(c.used_percentage), n = c.total_input_tokens;
   const size = n == null ? '' : dim(` (${n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : Math.round(n / 1e3) + 'k'})`);
-  return [`${dim('context')} ${color(used > 80 ? 203 : used > 50 ? 221 : 114, used + '%')}${dim(' used')}${size}`];
+  return [`${dim('ctx')} ${color(used > 80 ? 203 : used > 50 ? 221 : 114, used + '%')}${size}`];
 }
 
 function line(data) {
@@ -138,8 +138,8 @@ function line(data) {
   const extra = { claude: context(data.context_window) };
   const fresh = today.since === new Date().setHours(0, 0, 0, 0);
   return Object.entries({ claude: 216, codex: 114, gemini: 141 }).map(([agent, c]) =>
-    [color(c, agent), ...(parts[agent].length ? parts[agent] : [dim('unknown')]), ...(extra[agent] || []), color(255, `$${(fresh && today.cost?.[agent] || 0).toFixed(2)}`)].join('  ')
-  ).join(dim('   |   '));
+    [color(c, agent), ...(parts[agent].length ? parts[agent] : [dim('unknown')]), ...(extra[agent] || []), color(255, `$${(fresh && today.cost?.[agent] || 0).toFixed(2)}`)].join(' ')
+  ).join(dim(' | '));
 }
 
 // ---------- setup ----------

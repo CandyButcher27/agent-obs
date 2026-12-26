@@ -18,16 +18,16 @@ try {
   save('.gemini/antigravity-cli/brain/g/.system_generated/logs/transcript.jsonl', [{ created_at: today, model: 'gemini-helium-low', input_tokens: 1e6, cache_read_tokens: 1e6, output_tokens: 1e5 }]);
   run(['--refresh']);
   const limits = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 30, resets_at: Math.floor(Date.now() / 1000) + 7230 } } });
-  assert.strictEqual(run([], limits), 'claude  5h 70% (2h 00m)  $6.00   |   codex  unknown  $3.20   |   gemini  week 19% (1d 2h)  $2.33');
+  assert.strictEqual(run([], limits), 'claude 5h 70% (2h 00m) $6.00 | codex unknown $3.20 | gemini week 19% (1d 2h) $2.33');
   const full = (used_percentage, total_input_tokens) => run([], JSON.stringify({ context_window: { used_percentage, total_input_tokens } }));
-  assert.match(full(21.4, 212400), /^claude  5h 70% \(2h 00m\)  context 21% used \(212k\)  \$6\.00   \|   codex  unknown  \$3/);
-  assert.match(full(90, 1.04e6), /context 90% used \(1\.0M\)/);
-  assert.doesNotMatch(full(null, 0), /context/);
-  assert.match(run([], 'not json'), /^claude  5h 70%/);
+  assert.match(full(21.4, 212400), /^claude 5h 70% \(2h 00m\) ctx 21% \(212k\) \$6\.00 \| codex unknown \$3/);
+  assert.match(full(90, 1.04e6), /ctx 90% \(1\.0M\)/);
+  assert.doesNotMatch(full(null, 0), /ctx/);
+  assert.match(run([], 'not json'), /^claude 5h 70%/);
   // The second run reads only what is new.
   save('.claude/projects/p/s.jsonl', [reply('b', today)]);
   run(['--refresh']);
-  assert.match(run([], limits), /claude  5h 70% \(2h 00m\)  \$12\.00 /);
+  assert.match(run([], limits), /claude 5h 70% \(2h 00m\) \$12\.00 /);
   const settings = path.join(root, '.claude', 'settings.json'), mine = { model: 'x', statusLine: { type: 'command', command: 'mine' } };
   fs.writeFileSync(settings, '\uFEFF' + JSON.stringify(mine));
   run(['--install']); run(['--install']);
