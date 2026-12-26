@@ -1,0 +1,24 @@
+# Serves get.ps1 at https://candybutcher27.github.io/agent-obs for the short install line.
+name: pages
+on:
+  push:
+    branches: [main]
+    paths: [get.ps1, .github/workflows/pages.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      # PowerShell reads the first line as a comment. A browser follows it to the repository.
+      - run: |
+          mkdir site
+          { echo '<# <meta http-equiv="refresh" content="0;url=https://github.com/CandyButcher27/agent-obs"> #>'; cat get.ps1; } > site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - uses: actions/deploy-pages@v4
