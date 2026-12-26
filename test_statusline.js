@@ -23,5 +23,11 @@ try {
   save('.claude/projects/p/s.jsonl', [reply('b', today)]);
   run(['--refresh']);
   assert.match(run([], limits), /claude  5h 70% \(2h 00m\)  \$12\.00 /);
+  const settings = path.join(root, '.claude', 'settings.json'), mine = { model: 'x', statusLine: { type: 'command', command: 'mine' } };
+  fs.writeFileSync(settings, '\uFEFF' + JSON.stringify(mine));
+  run(['--install']); run(['--install']);
+  assert.match(JSON.parse(fs.readFileSync(settings, 'utf8')).statusLine.command, /^node ".*\/statusline\.js"$/);
+  run(['--uninstall']); run(['--uninstall']);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), mine);
   console.log('ok');
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

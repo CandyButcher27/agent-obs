@@ -133,7 +133,26 @@ function line() {
   ).join(dim('   |   '));
 }
 
+// ---------- setup ----------
+function setup(on) {
+  const file = path.join(home, '.claude', 'settings.json'), backup = `${file}.before-obs`;
+  const read = f => fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) : {};
+  const settings = read(file), ours = /statusline\.js/.test(settings.statusLine?.command) && settings.statusLine.command.replace(/\\/g, '/').includes(__dirname.replace(/\\/g, '/'));
+  if (on === ours) return;
+  if (on) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (fs.existsSync(file)) fs.copyFileSync(file, backup);
+    settings.statusLine = { type: 'command', command: `node "${__filename.replace(/\\/g, '/')}"`, refreshInterval: 30 };
+  } else {
+    settings.statusLine = read(backup).statusLine;
+  }
+  replace(file, JSON.stringify(settings, null, 2) + '\n');
+  console.log(on ? `Status line set. Your old settings are in ${backup}` : 'Your old status line is back.');
+}
+
 if (process.argv[2] === '--refresh') refresh();
+else if (process.argv[2] === '--install') setup(true);
+else if (process.argv[2] === '--uninstall') setup(false);
 else {
   let raw = '';
   process.stdin.on('data', chunk => raw += chunk);
