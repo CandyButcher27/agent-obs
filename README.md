@@ -14,7 +14,7 @@
 
 - **A box for each agent:** role, task, tool calls, code changes, errors, time, output tokens
 - **Usage left** in your 5-hour and weekly limits
-- **Cost** of the Claude, Codex and Gemini use at API prices, for the session and for today
+- **Cost** of the Claude, Codex and Gemini use at API prices, for today
 - **Lines changed** by all agents together, as `+71 -10`
 - **Codex and Gemini** (`agy`) runs too, when Claude starts them from its shell
 - **A report** on success rate, latency, retries, tools, tokens and cost for any number of days
@@ -184,7 +184,7 @@ Claude Code gives its limits only to the status line. Without one of these two, 
 - "Completed" means that a run ended normally, not that its answer was right.
 - Codex and Gemini logs do not name the Claude session that started them. A run is matched to a shell command that names `codex`, `agy` or `agents.sh` at most 2 minutes earlier.
 - `+` and `-` add up every edit, so they can differ from `git diff`. Changes made by shell commands or by Gemini are not counted, and a file that is written again in full counts as all new. Equal lines in the middle of one edit count as removed and added.
-- Cost and call totals can be too low for very long sessions. The live view reads only the last 8 MB of each log.
+- Token and call totals can be too low for very long sessions. The live view reads only the last 8 MB of each log.
 - Cost uses the standard API prices of Anthropic, OpenAI and Google from 2026-12-26, listed in `prices.json`. It is not your subscription bill. OpenAI's higher price for prompts above 272,000 tokens is not counted.
 - In a very small window, some agents may not fit. The bottom line then says how many are not shown.
 
