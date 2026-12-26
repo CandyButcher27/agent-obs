@@ -11,3 +11,36 @@ jobs:
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File test_obs.ps1
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File test_obs_live.ps1
       - run: node test_statusline.js
+  npm:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          npm pack
+          npm install -g (Get-Item obs-agents-*.tgz).FullName
+          if (-not (Get-Command obs)) { throw 'no obs command' }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\Windows Terminal\Fragments\obs\obs.json")) { throw 'no look' }
+          cmd /c obs statusline
+          if (-not (Select-String "$HOME\.claude\settings.json" -Pattern 'obs-agents/statusline.js' -Quiet)) { throw 'no status line' }
+          cmd /c obs uninstall
+          npm uninstall -g obs-agents
+  scoop:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
+          $env:Path = "$HOME\scoop\shims;$env:Path"
+          scoop install "$PWD\bucket\agent-obs.json"
+          if ((Get-Command obs).Source -notlike '*\scoop\shims\*') { throw 'no obs command' }
+          $look = "$env:LOCALAPPDATA\Microsoft\Windows Terminal\Fragments\obs\obs.json"
+          if (-not (Select-String $look -Pattern 'agent-obs\\\\current\\\\look' -Quiet)) { throw 'no look' }
+          cmd /c obs statusline
+          if (-not (Select-String "$HOME\.claude\settings.json" -Pattern 'agent-obs/current/statusline.js' -Quiet)) { throw 'no status line' }
+          scoop uninstall agent-obs
+          if (Test-Path $look) { throw 'the look is still there' }
+          if (Select-String "$HOME\.claude\settings.json" -Pattern 'statusline.js' -Quiet) { throw 'the status line is still there' }
