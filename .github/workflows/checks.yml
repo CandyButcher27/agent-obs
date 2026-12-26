@@ -22,6 +22,7 @@ jobs:
           npm install -g (Get-Item obs-agents-*.tgz).FullName
           if (-not (Get-Command obs)) { throw 'no obs command' }
           if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\Windows Terminal\Fragments\obs\obs.json")) { throw 'no look' }
+          Set-Location $HOME   # cmd would prefer the obs.cmd of this repository
           cmd /c obs statusline
           if (-not (Select-String "$HOME\.claude\settings.json" -Pattern 'obs-agents/statusline.js' -Quiet)) { throw 'no status line' }
           cmd /c obs uninstall
@@ -39,6 +40,7 @@ jobs:
           if ((Get-Command obs).Source -notlike '*\scoop\shims\*') { throw 'no obs command' }
           $look = "$env:LOCALAPPDATA\Microsoft\Windows Terminal\Fragments\obs\obs.json"
           if (-not (Select-String $look -Pattern 'agent-obs\\\\current\\\\look' -Quiet)) { throw 'no look' }
+          Set-Location $HOME   # cmd would prefer the obs.cmd of this repository
           cmd /c obs statusline
           if (-not (Select-String "$HOME\.claude\settings.json" -Pattern 'agent-obs/current/statusline.js' -Quiet)) { throw 'no status line' }
           scoop uninstall agent-obs
