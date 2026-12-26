@@ -1,0 +1,16 @@
+{
+  "name": "obs-agents",
+  "version": "1.0.0",
+  "description": "See what every Claude Code, Codex and Gemini agent is doing, live in Windows Terminal, with cost and usage limits",
+  "keywords": ["claude-code", "codex", "gemini", "ai-agents", "observability", "windows-terminal", "statusline"],
+  "license": "MIT",
+  "author": "CandyButcher27",
+  "homepage": "https://github.com/CandyButcher27/agent-obs#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/CandyButcher27/agent-obs.git" },
+  "os": ["win32"],
+  "bin": { "obs": "obs.cmd" },
+  "files": ["obs.cmd", "obs.ps1", "obs-live.ps1", "obs-start.ps1", "install.ps1", "quota.ps1", "prices.json", "statusline.js", "save-limits.js", "look"],
+  "scripts": {
+    "postinstall": "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -LookOnly"
+  }
+}
