@@ -37,7 +37,11 @@ This adds one small file, `obs.cmd`, to a folder that is already on your PATH. I
 
 ## Try it
 
-1. Press Win+R, type `obs`, press Enter and pick a project. In a terminal, `obs` uses the current folder.
+1. Press Win+R, type `obs` and press Enter. You get a normal PowerShell prompt with a list of your recent projects:
+   - `open 1` opens a project from the list.
+   - Or move with `cd`, `ls` and Tab as usual, then type `open` to use the folder you are in.
+
+   In a terminal that is already in a project, `obs` opens that folder at once.
 2. In the lower pane, type:
 
    ```
@@ -52,7 +56,7 @@ Claude decides when to start agents and does small tasks alone. Ask for subagent
 
 | Command | Opens |
 |---|---|
-| `obs` | Claude Code with the live view above it |
+| `obs` | Claude Code with the live view above it. In your user folder, it lets you choose a folder first. |
 | `obs C:\my\project` | the same, for that folder |
 | `obs watch` | only the live view, for the most recently active session |
 | `obs watch -Project name` | the same, for one project |
@@ -133,7 +137,7 @@ powershell -ExecutionPolicy Bypass -File test_obs_live.ps1
 
 | File | Does |
 |---|---|
-| `obs-start.ps1` | opens the window with both panes |
+| `obs-start.ps1` | lets you choose a folder and opens the window with both panes |
 | `obs-live.ps1` | the live view |
 | `obs.ps1` | the report |
 | `quota.ps1` | prices and usage limits |

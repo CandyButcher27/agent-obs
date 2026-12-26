@@ -1,5 +1,5 @@
 @echo off
-rem obs [folder]         Claude Code with the live view above it (outside a project it asks which one)
+rem obs [folder]         Claude Code with the live view above it (in the user folder it lets you choose one)
 rem obs watch [options]  only the live view, for a session that runs elsewhere
 rem obs report [options] the numbers
 if /i "%~1"=="report" goto report
