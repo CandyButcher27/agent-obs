@@ -54,6 +54,14 @@ Choose one. All of them give you the `obs` command and the look.
 scoop install https://raw.githubusercontent.com/CandyButcher27/agent-obs/main/bucket/agent-obs.json
 ```
 
+**npm**
+
+```powershell
+npm install -g --allow-scripts=obs-agents obs-agents
+```
+
+The package is called `obs-agents`. Its install script adds the look; npm 12 runs it only with `--allow-scripts`.
+
 **PowerShell only**
 
 ```powershell
@@ -79,6 +87,7 @@ Then close all Windows Terminal windows once, so that Terminal loads the look.
 | Installed with | Run |
 |---|---|
 | Scoop | `scoop update agent-obs` |
+| npm | the install line again |
 | PowerShell | the install line again |
 | Git | `git pull` |
 
@@ -222,6 +231,7 @@ This removes the look, the status line and the saved usage numbers, and brings b
 | Installed with | Run |
 |---|---|
 | Scoop | `scoop uninstall agent-obs` (does `obs uninstall` for you) |
+| npm | `npm uninstall -g obs-agents` |
 | PowerShell | delete `%LOCALAPPDATA%\agent-obs` |
 | Git | delete the `agent-obs` folder |
 
