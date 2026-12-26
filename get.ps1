@@ -1,4 +1,4 @@
-# Installs or updates agent-obs without git:  irm https://raw.githubusercontent.com/CandyButcher27/agent-obs/main/get.ps1 | iex
+# Installs or updates agent-obs without git:  irm https://candybutcher27.github.io/agent-obs | iex
 & {
     $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 'Tls12'

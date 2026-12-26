@@ -53,7 +53,7 @@ scoop install https://raw.githubusercontent.com/CandyButcher27/agent-obs/main/bu
 **PowerShell only**
 
 ```powershell
-irm https://raw.githubusercontent.com/CandyButcher27/agent-obs/main/get.ps1 | iex
+irm https://candybutcher27.github.io/agent-obs | iex
 ```
 
 This puts agent-obs in `%LOCALAPPDATA%\agent-obs`. You can read [get.ps1](get.ps1) and [install.ps1](install.ps1) first, both are short.
@@ -172,6 +172,7 @@ Claude Code gives its limits only to the status line. Without one of these two, 
 | `obs` is not recognized | Open a new terminal. If that does not help, install again. |
 | "Type to Claude in the pane below" does not go away | Send Claude a first message. Its log starts only then. |
 | No agent boxes | Claude is working alone. Ask it for subagents. |
+| Claude Code is all white in a normal terminal | Run `Remove-Item Env:NO_COLOR, Env:FORCE_COLOR, Env:TERM -ErrorAction Ignore`, then start `claude` again |
 | `claude unknown` | See [Status line](#status-line) |
 | "Make the window at least 71 x 12" | Enlarge the window, or drag the line between the panes down |
 
