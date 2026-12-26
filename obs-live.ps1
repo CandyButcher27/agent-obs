@@ -620,6 +620,7 @@ function Update-Frame($width, $height, $tick) {
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     Set-Text 0 ($height - 1) $status $White $width
+    foreach ($kind in $Bright.Keys) { $at = $status.IndexOf(" $kind `$"); if ($at -ge 0) { Set-Text ($at + 1) ($height - 1) $kind $Bright[$kind] ($width - $at - 1) } }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
     Set-Text ($width - 12 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
     Set-Text ($width - 11 - $minus.Length) ($height - 1) $minus $Red $minus.Length
