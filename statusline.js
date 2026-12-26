@@ -1,4 +1,4 @@
-// Claude Code status line: what is left of the Claude, Codex and Gemini limits, and today's use at API prices.
+// Claude Code status line: what is left of the Claude, Codex and Gemini limits, how full Claude's context is, and today's use at API prices.
 // Reading the logs takes seconds the first time, so a background run (--refresh) does it and this only prints the result.
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawn, execFile } = require('child_process');
@@ -120,16 +120,25 @@ function limit(name, used, resets) {
   return `${dim(name)} ${color(left > 50 ? 114 : left >= 20 ? 221 : 203, left + '%')}${over ? '' : dim(` (${until(resets)})`)}`;
 }
 
-function line() {
+// Says "used", because the limits next to it show what is left. Claude Code sends no percentage before the first answer.
+function context(c) {
+  if (c?.used_percentage == null) return [];
+  const used = Math.round(c.used_percentage), n = c.total_input_tokens;
+  const size = n == null ? '' : dim(` (${n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : Math.round(n / 1e3) + 'k'})`);
+  return [`${dim('context')} ${color(used > 80 ? 203 : used > 50 ? 221 : 114, used + '%')}${dim(' used')}${size}`];
+}
+
+function line(data) {
   const today = readJson(costFile), saved = readJson(path.join(home, '.claude', 'usage-limits.json')), parts = { claude: [], codex: [], gemini: [] };
   for (const [key, name] of [['five_hour', '5h'], ['seven_day', 'week']]) if (saved[key]) parts.claude.push(limit(name, saved[key].used_percentage, saved[key].resets_at));
   for (const w of today.codexLimits || []) parts.codex.push(limit(w.window_minutes >= 10080 ? 'week' : `${Math.round(w.window_minutes / 60)}h`, w.used_percent, w.resets_at));
   let text = '';
   try { text = fs.readFileSync(geminiFile, 'utf8'); } catch {}
   for (const m of text.matchAll(/(\w+) Limit Remaining\t(\d+)%\t(\S+)/g)) parts.gemini.push(limit(m[1] === 'Weekly' ? 'week' : m[1].toLowerCase(), 100 - m[2], Date.parse(m[3]) / 1000));
+  const extra = { claude: context(data.context_window) };
   const fresh = today.since === new Date().setHours(0, 0, 0, 0);
   return Object.entries({ claude: 216, codex: 114, gemini: 141 }).map(([agent, c]) =>
-    [color(c, agent), ...(parts[agent].length ? parts[agent] : [dim('unknown')]), color(255, `$${(fresh && today.cost?.[agent] || 0).toFixed(2)}`)].join('  ')
+    [color(c, agent), ...(parts[agent].length ? parts[agent] : [dim('unknown')]), ...(extra[agent] || []), color(255, `$${(fresh && today.cost?.[agent] || 0).toFixed(2)}`)].join('  ')
   ).join(dim('   |   '));
 }
 
@@ -159,8 +168,9 @@ else {
   let raw = '';
   process.stdin.on('data', chunk => raw += chunk);
   process.stdin.on('end', () => {
-    try { saveLimits(JSON.parse(raw).rate_limits); } catch {}
-    console.log(line());
+    let data = {};
+    try { data = JSON.parse(raw) || {}; saveLimits(data.rate_limits); } catch {}
+    console.log(line(data));
     if (age(stamp) > 60) {
       fs.mkdirSync(cache, { recursive: true });
       fs.writeFileSync(stamp, '');

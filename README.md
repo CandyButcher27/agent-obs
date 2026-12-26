@@ -159,10 +159,10 @@ Print the job status every minute and stop watching when the job ends.
 
 ## Status line
 
-One line in every Claude Code session, in `obs` or not: what is left of each limit, when it resets, and what today's use would cost at API prices.
+One line in every Claude Code session, in `obs` or not: what is left of each limit, when it resets, how full Claude's context is, and what today's use would cost at API prices.
 
 ```
-claude  5h 70% (2h 13m)  week 55% (2d 3h)  $6.00   |   codex  5h 86% (2h 11m)  week 86% (6d 9h)  $3.20   |   gemini  week 19% (4d 4h)  $2.33
+claude  5h 70% (2h 13m)  week 55% (2d 3h)  context 21% used (42k)  $6.00   |   codex  5h 86% (2h 11m)  week 86% (6d 9h)  $3.20   |   gemini  week 19% (4d 4h)  $2.33
 ```
 
 It needs Node.js. It is not on by default, because it replaces your current status line. To turn it on:
