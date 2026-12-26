@@ -1,16 +1,17 @@
 #requires -Version 5.1 -PSEdition Desktop
-# obs-live.ps1 [-Project name] [-Session id] [-Keep 30] [-AllRuns] [-Once]      q quits
-# Live map of one Claude Code session: orchestrator in the middle, its agents around it, their messages below.
+# obs-live.ps1 [-Project name] [-Session id] [-Follow id] [-Keep 30] [-AllRuns] [-Once]      q quits
+# Live map of one Claude Code session: every agent with its own log around the orchestrator, their messages and a clock.
 # Reads the logs that Claude Code, Codex and Gemini (agy) already write, and asks `agy usage` for the Gemini limit.
 # Without -Session it moves to the newest session once the shown one has been silent for a minute.
 param(
     [string]$Project = '',
     [string]$Session = '',
+    [string]$Follow = '',                        # id of a session that is just starting; obs-start.ps1 uses it
     [ValidateRange(1, 100000)][int]$Keep = 30,   # minutes that a finished agent stays on screen
     [switch]$AllRuns,                            # also Codex and Gemini runs that this session did not start
     [switch]$Once,                               # print one plain frame and stop
     [ValidateRange(70, 400)][int]$Width = 120,   # -Once only; the live view uses the window size
-    [ValidateRange(26, 200)][int]$Height = 36,
+    [ValidateRange(20, 200)][int]$Height = 36,
     [string]$ClaudeRoot = "$HOME\.claude\projects",
     [string]$CodexRoot = "$HOME\.codex\sessions",
     [string]$GeminiRoot = "$HOME\.gemini\antigravity-cli\brain"
@@ -18,13 +19,13 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Web.Extensions
 # The screen is redrawn several times a second. These loops cost a full CPU core in plain PowerShell.
-if (-not ('ObsCanvas' -as [type])) {
+if (-not ('ObsScreen' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Text;
-public class ObsCanvas {
+public class ObsScreen {
     readonly int w, h; readonly char[] cells; readonly int[] colors;
-    public ObsCanvas(int width, int height) {
+    public ObsScreen(int width, int height) {
         w = width; h = height; cells = new string(' ', w * h).ToCharArray(); colors = new int[w * h];
     }
     public void Put(int x, int y, string s, int color, int max) {
@@ -39,7 +40,8 @@ public class ObsCanvas {
     public string Ansi(int y) {
         var sb = new StringBuilder(); int last = -1;
         for (int i = y * w; i < (y + 1) * w; i++) {
-            if (colors[i] != last) { last = colors[i]; sb.Append("\u001b[38;5;").Append(last).Append('m'); }
+            if (colors[i] != last) { last = colors[i]; int bg = last >> 8;
+                sb.Append("\u001b[38;5;").Append(last & 255).Append(bg > 0 ? ";48;5;" + bg + "m" : ";49m"); }
             sb.Append(cells[i]);
         }
         return sb.ToString();
@@ -54,13 +56,15 @@ $json.RecursionLimit = 1000
 
 $Esc = [string][char]27
 $Cyan = 117; $Dim = 240; $Grey = 247; $Green = 114; $Yellow = 221; $Red = 203; $White = 255
+$Added = 157 + 256 * 22; $Removed = 217 + 256 * 52   # text color + 256 * background color
 # One color per kind of agent: bright while it works, darker afterwards.
 $Bright = @{ claude = 216; codex = 114; gemini = 141 }
 $Dark = @{ claude = 137; codex = 65; gemini = 97 }
 # Symbols by code point, so that Windows PowerShell reads this file correctly without a BOM.
 $G = @{ H = [char]0x2500; V = [char]0x2502; TL = [char]0x250C; TR = [char]0x2510; BL = [char]0x2514; BR = [char]0x2518
     Dot = [char]0x25CF; Path = [char]0x00B7; Star = [char]0x2731; Hub = [char]0x25C6; Ok = [char]0x2713; Bad = [char]0x2717
-    To = [char]0x2192; Pause = [char]0x25CB }
+    To = [char]0x2192; Pause = [char]0x25CB
+    Out = [char]0x2514; Down = [char]0x2193; Prompt = [char]0x276F; Block = [char]0x2588 }
 $Spin = 0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F | ForEach-Object { [char]$_ }
 
 # ---------- reading ----------
@@ -105,18 +109,61 @@ function Get-FirstTime($path) {
 }
 
 $script:firstTimes = @{}
+$script:room = 6   # how many agents fit on the screen; Update-Frame sets it
 
-# Kind: msg (agent to agent), act (tool use), bad (failure)
+# A line of the message bus. Kind: msg, or bad when an agent failed
 function Add-Event($time, $from, $to, $text, $kind, $worker, $outward) {
     [void]$script:batch.Add([pscustomobject]@{ Time = $time; From = $from; To = $to; Text = Format-Text $text; Kind = $kind })
     if ($kind -eq 'msg') { $script:sent++ }
     if ($worker -and $script:loaded -and $kind -eq 'msg') { $worker.Pulse = @{ At = [datetime]::UtcNow; Out = $outward } }
 }
 
-function Get-CallText($name, $in) {
+# One line in an agent's own log. Tone: call, out, add, del, bad or say.
+function Add-Log($log, $tone, $text) {
+    $text = [string]$text
+    if ($text.Length -gt 400) { $text = $text.Substring(0, 400) }
+    $text = $text -replace '\t', '  ' -replace '\p{C}', ''
+    [void]$log.Lines.Add(@{ Tone = $tone; Text = $text })
+    if ($log.Lines.Count -gt 200) { $log.Lines.RemoveRange(0, 50) }
+}
+
+function Add-Call($log, $name, $detail) {
+    $log.CallCount++
+    $log.Doing = Format-Text $(if ($detail) { "${name}: $detail" } else { $name })
+    Add-Log $log 'call' $(if ($detail) { "$name($(Format-Text $detail))" } else { $name })
+}
+
+# Shell output: its last line says how it went. Other tools: how much came back.
+function Add-Output($log, $tool, $text, $bad) {
+    $lines = @(([string]$text).Split("`n") | Where-Object { $_.Trim() })
+    if ($bad) { $lines | Select-Object -First 2 | ForEach-Object { Add-Log $log 'bad' $_ } }
+    elseif (-not $lines) { Add-Log $log 'out' 'done' }
+    elseif ($tool -in 'Bash', 'PowerShell', 'Shell' -or $lines.Count -eq 1) { Add-Log $log 'out' $lines[-1].Trim() }
+    else { Add-Log $log 'out' "$($lines.Count) lines" }
+}
+
+function Add-Diff($log, $lines) {
+    $log.Added += @($lines | Where-Object { $_[0] -eq '+' }).Count
+    $log.Removed += @($lines | Where-Object { $_[0] -eq '-' }).Count
+    foreach ($l in $lines | Select-Object -First 12) { Add-Log $log $(if ($l[0] -eq '+') { 'add' } else { 'del' }) ($l.Substring(0, 1) + ' ' + $l.Substring(1)) }
+    if (@($lines).Count -gt 12) { Add-Log $log 'out' "$(@($lines).Count - 12) more changed lines" }
+}
+
+# The changed lines between two texts: what is left after the equal start and the equal end.
+function Get-Diff([string]$old, [string]$new) {
+    $a = @($old -split '\r?\n'); $b = @($new -split '\r?\n')
+    $i = 0
+    while ($i -lt $a.Count -and $i -lt $b.Count -and $a[$i] -ceq $b[$i]) { $i++ }
+    $j = 0
+    while ($j -lt $a.Count - $i -and $j -lt $b.Count - $i -and $a[$a.Count - 1 - $j] -ceq $b[$b.Count - 1 - $j]) { $j++ }
+    for ($k = $i; $k -lt $a.Count - $j; $k++) { "-$($a[$k])" }
+    for ($k = $i; $k -lt $b.Count - $j; $k++) { "+$($b[$k])" }
+}
+
+function Get-CallDetail($in) {
     $detail = foreach ($k in 'description', 'command', 'file_path', 'pattern', 'query', 'url', 'skill') { if ($in[$k]) { $in[$k]; break } }
     if ($in['file_path']) { $detail = Split-Path $in['file_path'] -Leaf }
-    if ($detail) { "${name}: $detail" } else { $name }
+    $detail
 }
 
 function Find-Worker($id) { foreach ($w in $script:workers.Values) { if ($w.Id -eq $id -or $w.Name -eq $id) { return $w } } }
@@ -132,8 +179,19 @@ function Read-ClaudeLines($log, $worker) {
         if (-not $isAssistant -and $line.Contains('"type":"tool_result"')) {
             $time = ConvertTo-Time $rxTime.Match($line).Groups[1].Value
             $log.Last = $time
-            $tool = $log.Calls[$rxResult.Match($line).Groups[1].Value]
-            if ($tool -and $line.Contains('"is_error":true')) { Add-Event $time $me '' "$tool failed" 'bad' $worker $false }
+            $id = $rxResult.Match($line).Groups[1].Value
+            $call = $log.Calls[$id]
+            if (-not $call) { continue }
+            $log.Calls.Remove($id)
+            $bad = $line.Contains('"is_error":true')
+            if (-not $bad -and $call['name'] -eq 'Edit') { Add-Diff $log @(Get-Diff $call['input']['old_string'] $call['input']['new_string']); continue }
+            if (-not $bad -and $call['name'] -eq 'Write') {
+                $n = @(([string]$call['input']['content']).TrimEnd() -split '\n').Count
+                $log.Added += $n; Add-Log $log 'out' "wrote $n lines"; continue
+            }
+            if ($line.Length -gt 1MB) { Add-Log $log 'out' 'large result'; continue }   # mostly pictures
+            try { $c = $json.DeserializeObject($line)['message']['content'][0]['content'] } catch { continue }
+            Add-Output $log $call['name'] $(if ($c -is [string]) { $c } else { ($c | ForEach-Object { $_['text'] }) -join "`n" }) $bad
             continue
         }
         try { $row = $json.DeserializeObject($line) } catch { continue }
@@ -146,19 +204,22 @@ function Read-ClaudeLines($log, $worker) {
             $text = if ($content -is [string]) { $content } else { ($content | ForEach-Object { $_['text'] }) -join ' ' }
             if ($text -match '^\s*<') { continue }
             $log.Idle = $text.StartsWith('[Request interrupted')
+            $script:prompt = Format-Text $text
             Add-Event $time 'you' 'orchestrator' $text 'msg' $null $false
             continue
         }
         $log.Idle = $row['message']['stop_reason'] -eq 'end_turn'
+        $use = $row['message']['usage']
+        if ($use -and $log.LastReply -ne $row['message']['id']) { $log.LastReply = $row['message']['id']; $log.Tokens += $use['output_tokens']; $log.Cost += Get-ReplyCost $row['message']['model'] $use }
         foreach ($b in $content) {
+            if ($b['type'] -eq 'text' -and $b['text'].Trim()) { Add-Log $log 'say' (Format-Text $b['text']) }
             if ($b['type'] -ne 'tool_use') { continue }
             $in = $b['input']
-            $log.Calls[$b['id']] = $b['name']
+            if ($b['name'] -ne 'SubagentHandback') { $log.Calls[$b['id']] = $b; Add-Call $log $b['name'] (Get-CallDetail $in) }
             foreach ($k in @{ codex = '\bcodex\b|agents\.sh'; gemini = '\bagy\b|agents\.sh' }.GetEnumerator()) {
                 if ($in['command'] -match $k.Value) { [void]$script:launches.Add(@{ Kind = $k.Key; Time = $time }) }
             }
             switch ($b['name']) {
-                'Agent' { $log.Doing = "launching $($in['description'])" }   # the bus line comes from the agent's own file
                 'SendMessage' {
                     $to = Find-Worker $in['to']
                     $text = if ($in['summary']) { $in['summary'] } else { $in['message'] }
@@ -170,10 +231,6 @@ function Read-ClaudeLines($log, $worker) {
                     if ($worker) { $worker.State = 'done'; $worker.Resumed = $false; $worker.Reported = $true }
                     Add-Event $time $me 'orchestrator' $in['message'] 'msg' $worker $false
                 }
-                default {
-                    $log.Doing = Format-Text (Get-CallText $b['name'] $in)
-                    Add-Event $time $me '' $log.Doing 'act' $worker $false
-                }
             }
         }
     }
@@ -181,7 +238,7 @@ function Read-ClaudeLines($log, $worker) {
 
 function Read-CodexLines($log, $worker) {
     foreach ($line in Read-NewLines $log) {
-        if ($line -notmatch '"type":"(turn_context|task_started|task_complete|turn_aborted|item_completed)"') { continue }
+        if ($line -notmatch '"type":"(turn_context|task_started|task_complete|turn_aborted|item_completed|token_count)"') { continue }
         try { $row = $json.DeserializeObject($line) } catch { continue }
         $p = $row['payload']
         $time = ConvertTo-Time $row['timestamp']
@@ -193,16 +250,25 @@ function Read-CodexLines($log, $worker) {
                 $worker.State = 'done'; $worker.Reported = $true
                 Add-Event $time $worker.Name 'orchestrator' $p['last_agent_message'] 'msg' $worker $false
             }
+            'token_count' { if ($p['info']) { $log.Tokens = $p['info']['total_token_usage']['output_tokens'] } }
             'turn_aborted' { $worker.State = 'failed' }
             'item_completed' {
                 $i = $p['item']
-                if ($i['type'] -eq 'CommandExecution') { $log.Doing = Format-Text "Shell: $(@($i['command'])[-1])" }
-                elseif ($i['type'] -eq 'FileChange') { $log.Doing = "Edit: $((@($i['changes'].Keys) | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')" }
-                elseif ($i['type'] -eq 'UserMessage' -and -not $worker.Task) {
-                    $worker.Task = Format-Text ((@($i['content']) | ForEach-Object { $_['text'] }) -join ' ')
-                    continue
-                } else { continue }
-                Add-Event $time $worker.Name '' $log.Doing $(if ($i['status'] -eq 'failed') { 'bad' } else { 'act' }) $worker $false
+                switch ($i['type']) {
+                    'CommandExecution' {
+                        Add-Call $log 'Shell' (@($i['command'])[-1])
+                        Add-Output $log 'Shell' $i['aggregated_output'] ($i['status'] -eq 'failed')
+                    }
+                    'FileChange' {
+                        Add-Call $log 'Edit' ((@($i['changes'].Keys) | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')
+                        foreach ($c in $i['changes'].Values) {
+                            if ($c['unified_diff']) { Add-Diff $log @($c['unified_diff'] -split '\r?\n' | Where-Object { $_ -match '^[+-]' -and $_ -notmatch '^(\+\+\+|---) ' }) }
+                            elseif ($c['content']) { $n = @($c['content'].TrimEnd() -split '\n').Count; $log.Added += $n; Add-Log $log 'out' "wrote $n lines" }
+                        }
+                    }
+                    'AgentMessage' { Add-Log $log 'say' (Format-Text ((@($i['content']) | ForEach-Object { $_['text'] }) -join ' ')) }
+                    'UserMessage' { if (-not $worker.Task) { $worker.Task = Format-Text ((@($i['content']) | ForEach-Object { $_['text'] }) -join ' ') } }
+                }
             }
         }
     }
@@ -215,23 +281,23 @@ function Read-GeminiLines($log, $worker) {
         $time = ConvertTo-Time $row['created_at']
         $log.Last = $time
         $log.Error = $row['status'] -eq 'ERROR'
-        if ($row['model']) { $worker.Role = $row['model'] }
+        if ($row['model']) { $worker.Role = $row['model']; $log.Tokens += $row['output_tokens'] }
         if ($row['type'] -eq 'USER_INPUT') {
             $worker.State = 'running'; $worker.Reported = $false
             if (-not $worker.Task) { $worker.Task = Format-Text ($row['content'] -replace '</?USER_REQUEST>' -replace '^\s*/plan\b') }
         } elseif ($log.Error) {
-            Add-Event $time $worker.Name '' $row['error'] 'bad' $worker $false
+            Add-Log $log 'bad' $row['error']
         } elseif ($row['type'] -eq 'PLANNER_RESPONSE' -and $row['tool_calls']) {
             foreach ($c in $row['tool_calls']) {
                 $detail = foreach ($k in 'Path', 'CommandLine', 'toolSummary') { if ($c['args'][$k]) { ([string]$c['args'][$k]).Trim('"'); break } }
                 if ($c['args']['Path']) { $detail = Split-Path $detail -Leaf }
-                $log.Doing = Format-Text "$($c['name']): $detail"
-                Add-Event $time $worker.Name '' $log.Doing 'act' $worker $false
+                Add-Call $log $c['name'] $detail
             }
         } elseif ($row['type'] -eq 'PLANNER_RESPONSE' -and $row['content']) {
             # The log has the time when the answer began; the file was last written when it ended.
             $log.Last = (Get-Item -LiteralPath $log.Path).LastWriteTimeUtc
             $worker.State = 'done'; $worker.Reported = $true
+            Add-Log $log 'say' (Format-Text $row['content'])
             Add-Event $log.Last $worker.Name 'orchestrator' $row['content'] 'msg' $worker $false
         }
     }
@@ -242,10 +308,12 @@ function Read-GeminiLines($log, $worker) {
     }
 }
 
-function New-Reader($path) { @{ Path = $path; Pos = [long]0; Calls = @{}; Last = $null; Doing = ''; Idle = $false; Error = $false } }
+function New-Reader($path) { @{ Path = $path; Pos = [long]0; Calls = @{}; Last = $null; Doing = ''; Idle = $false; Error = $false
+    Lines = New-Object Collections.ArrayList; CallCount = 0; Tokens = 0; Cost = 0; Added = 0; Removed = 0; LastReply = '' } }
 
 function Find-Session {
-    $files = Get-ChildItem -LiteralPath $ClaudeRoot -Directory | Where-Object Name -like "*$Project*" |
+    if ($Follow -and -not $script:mainFile) { return Get-ChildItem -Path "$ClaudeRoot\*\$Follow.jsonl" -File }
+    $files = Get-ChildItem -LiteralPath $ClaudeRoot -Directory | Where-Object { $_.Name -like "*$Project*" -and (-not $Follow -or $_.FullName -eq $script:mainFile.DirectoryName) } |
         ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Filter "$Session*.jsonl" -File }
     # While agents work, the main log can be quiet, so the agents' files count too.
     $files | Sort-Object {
@@ -324,13 +392,14 @@ function Update-Slots {
     $all = @($script:workers.Values)
     $order = @($all | Where-Object { (Get-State $_) -eq 'running' } | Sort-Object { $_.Start }) +
              @($all | Where-Object { (Get-State $_) -ne 'running' } | Sort-Object { $_.Log.Last } -Descending)
+    for ($i = $script:room; $i -lt 10; $i++) { $script:slots[$i] = $null }
     foreach ($w in $order) {
         if (@($script:slots | Where-Object { $_ -and $_.Name -eq $w.Name }).Count) { continue }
         $free = -1
-        for ($i = 0; $i -lt 6; $i++) { if (-not $script:slots[$i]) { $free = $i; break } }
+        for ($i = 0; $i -lt $script:room; $i++) { if (-not $script:slots[$i]) { $free = $i; break } }
         # Only a working agent may push out one that is done, so the others keep their place.
         if ($free -lt 0 -and (Get-State $w) -eq 'running') {
-            $old = 0..5 | Where-Object { (Get-State $script:slots[$_]) -ne 'running' } | Sort-Object { $script:slots[$_].Log.Last } | Select-Object -First 1
+            $old = 0..($script:room - 1) | Where-Object { (Get-State $script:slots[$_]) -ne 'running' } | Sort-Object { $script:slots[$_].Log.Last } | Select-Object -First 1
             if ($null -ne $old) { $free = $old }
         }
         if ($free -ge 0) { $script:slots[$free] = $w }
@@ -338,6 +407,7 @@ function Update-Slots {
 }
 
 function Update-All {
+    if (-not $script:mainFile) { return }
     Find-NewWorkers
     Read-ClaudeLines $script:main $null
     foreach ($w in @($script:workers.Values)) { Update-Worker $w }
@@ -349,11 +419,16 @@ function Update-All {
     $script:loaded = $true
 }
 
-function Open-Session($file) {
+function Reset-View {
     $script:workers = [ordered]@{}   # path -> worker
     $script:bus = @(); $script:batch = New-Object Collections.ArrayList; $script:sent = 0
-    $script:slots = @($null) * 6; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
+    $script:slots = @($null) * 10; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
     $script:notices = @{}; $script:launches = New-Object Collections.ArrayList; $script:loaded = $false
+    $script:mainFile = $null; $script:main = New-Reader ''; $script:projectName = ''; $script:prompt = ''
+}
+
+function Open-Session($file) {
+    Reset-View
     $script:mainFile = $file
     $script:main = New-Reader $file.FullName
     $script:subDir = Join-Path ($file.FullName -replace '\.jsonl$', '') 'subagents'
@@ -363,6 +438,7 @@ function Open-Session($file) {
 }
 
 function Switch-Session {
+    if (-not $script:mainFile) { $new = Find-Session; if ($new) { Open-Session $new }; return }
     $last = @($script:main.Last) + @($script:workers.Values | ForEach-Object { $_.Log.Last }) | Where-Object { $_ } | Sort-Object | Select-Object -Last 1
     if ($last -and ([datetime]::UtcNow - $last).TotalSeconds -lt 60) { return }
     $newest = Find-Session
@@ -372,19 +448,57 @@ function Switch-Session {
 # ---------- drawing ----------
 function Set-Text($x, $y, [string]$s, $color, $max) { $script:canvas.Put($x, $y, $s, $color, $max) }
 
-function Show-Box($x, $y, $w, $icon, $title, $color, $rows) {
+function Show-Border($x, $y, $w, $h, $icon, $title, $right, $color) {
     $line = [string]$G.H
     Set-Text $x $y ($G.TL + $line * ($w - 2) + $G.TR) $color $w
-    Set-Text ($x + 2) $y " $icon $title " $color ($w - 4)
-    for ($i = 1; $i -le 3; $i++) {
-        Set-Text $x ($y + $i) ($G.V + ' ' * ($w - 2) + $G.V) $color $w
-        if ($rows[$i - 1]) { Set-Text ($x + 2) ($y + $i) $rows[$i - 1].Text $rows[$i - 1].Color ($w - 4) }
+    for ($i = 1; $i -lt $h - 1; $i++) { Set-Text $x ($y + $i) ($G.V + ' ' * ($w - 2) + $G.V) $color $w }
+    Set-Text $x ($y + $h - 1) ($G.BL + $line * ($w - 2) + $G.BR) $color $w
+    $name = " $icon $title "
+    Set-Text ($x + 2) $y $name $color ($w - 4)
+    $space = $w - $name.Length - 6
+    if ($right -and $space -gt 6) {
+        if ($right.Length -gt $space) { $right = $right.Substring(0, $space) }
+        Set-Text ($x + $w - $right.Length - 4) $y " $right " $Grey ($right.Length + 2)
     }
-    Set-Text $x ($y + 4) ($G.BL + $line * ($w - 2) + $G.BR) $color $w
+}
+
+function Show-Log($x, $y, $w, $h, $log) {
+    $lines = @($log.Lines | Select-Object -Last $h)
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $l = $lines[$i]
+        switch ($l.Tone) {
+            'call' { Set-Text $x ($y + $i) $G.Dot $Green 1; Set-Text ($x + 2) ($y + $i) $l.Text $White ($w - 2) }
+            'say' { Set-Text $x ($y + $i) $G.Dot $Grey 1; Set-Text ($x + 2) ($y + $i) $l.Text $Grey ($w - 2) }
+            'out' { Set-Text ($x + 2) ($y + $i) "$($G.Out) $($l.Text)" $Grey ($w - 2) }
+            'bad' { Set-Text ($x + 2) ($y + $i) "$($G.Out) $($l.Text)" $Red ($w - 2) }
+            'add' { Set-Text ($x + 2) ($y + $i) $l.Text.PadRight($w - 2) $Added ($w - 2) }
+            'del' { Set-Text ($x + 2) ($y + $i) $l.Text.PadRight($w - 2) $Removed ($w - 2) }
+        }
+    }
+}
+
+function Format-Count($n) { if ($n -ge 1e6) { '{0:0.0}M' -f ($n / 1e6) } elseif ($n -ge 1e3) { '{0:0.0}k' -f ($n / 1e3) } else { "$n" } }
+
+# Three by five dots for each character, one digit per row.
+$Font = @{ '0' = '75557'; '1' = '26227'; '2' = '71747'; '3' = '71717'; '4' = '55711'; '5' = '74717'; '6' = '74757'; '7' = '71111'; '8' = '75757'; '9' = '75717'
+    'A' = '75755'; 'P' = '75744'; 'M' = '57755'; ':' = '02020'; ' ' = '00000' }
+function Show-Clock($x, $y, $w, $now) {
+    $text = $now.ToString('h:mm tt', [cultureinfo]::InvariantCulture).ToUpper()
+    Show-Border $x $y $w 7 $G.Dot 'clock' ($now.ToString('ddd d MMM', [cultureinfo]::InvariantCulture)) $Grey
+    # Digits are two cells per dot; the space and AM or PM are one.
+    $left = $x + [math]::Floor(($w - (($text.Length - 3) * 8 + 11)) / 2)
+    foreach ($c in $text.ToCharArray()) {
+        $size = if ($c -match '[0-9:]') { 2 } else { 1 }
+        for ($row = 0; $row -lt 5; $row++) {
+            $bits = [int]::Parse([string]$Font[[string]$c][$row])
+            for ($b = 0; $b -lt 3; $b++) { if ($bits -band (4 -shr $b)) { Set-Text ($left + $b * $size) ($y + 1 + $row) ([string]$G.Block * $size) $Green $size } }
+        }
+        $left += 4 * $size
+    }
 }
 
 function Format-Age($span) {
-    if ($span.TotalHours -ge 1) { '{0}h{1:00}m' -f [math]::Floor($span.TotalHours), $span.Minutes } else { '{0}m{1:00}s' -f $span.Minutes, $span.Seconds }
+    if ($span.TotalHours -ge 1) { '{0}h {1:00}m' -f [math]::Floor($span.TotalHours), $span.Minutes } else { '{0}m {1:00}s' -f $span.Minutes, $span.Seconds }
 }
 
 function Show-Link($x1, $y1, $x2, $y2, $worker) {
@@ -407,87 +521,124 @@ function Get-NameColor($name) {
     if ($name -eq 'orchestrator') { $Cyan } elseif ($Bright[$kind]) { $Bright[$kind] } else { $White }
 }
 
-function Update-Frame($width, $height, $tick) {
-    $script:canvas = New-Object ObsCanvas $width, $height
-    if ($width -lt 70 -or $height -lt 26) { Set-Text 0 0 'Make the window at least 71 x 26.' $White $width; return }
-
-    $bw = [math]::Min(38, [math]::Floor(($width - 12) / 3))
-    $gap = [math]::Min(4, [math]::Floor(($height - 24) / 2) + 1)
-    $midY = 5 + $gap; $lowY = $midY + 5 + $gap
-    $cx = [math]::Floor($width / 2); $hubX = $cx - [math]::Floor($bw / 2)
-    $sideX = [math]::Floor($width / 5)
-    $leftX = [math]::Max(1, $sideX - [math]::Floor($bw / 4)); $rightX = $width - $leftX - $bw
-    $places = @(@($leftX, 0), @($rightX, 0), @(($width - $bw - 1), $midY), @($rightX, $lowY), @($leftX, $lowY), @(1, $midY))
-
-    for ($i = 0; $i -lt 6; $i++) {
-        $w = $script:slots[$i]
-        if (-not $w) { continue }
-        $x, $y = $places[$i]
-        $middle = $x + [math]::Floor($bw / 2)
-        switch ($i) {
-            { $_ -in 0, 1 } { Show-Link $(if ($i) { $cx + 6 } else { $cx - 6 }) ($midY - 1) $middle 5 $w }
-            { $_ -in 3, 4 } { Show-Link $(if ($i -eq 3) { $cx + 6 } else { $cx - 6 }) ($midY + 5) $middle ($lowY - 1) $w }
-            2 { Show-Link ($hubX + $bw) ($midY + 2) ($x - 1) ($midY + 2) $w }
-            5 { Show-Link ($hubX - 1) ($midY + 2) ($x + $bw) ($midY + 2) $w }
-        }
-        $state = Get-State $w
-        $end = if ($state -eq 'running') { [datetime]::UtcNow } elseif ($w.Log.Last) { $w.Log.Last } else { $w.Start }
-        $mark, $color = switch ($state) {
-            'running' { $Spin[$tick % $Spin.Count], $Bright[$w.Kind] }
-            'done' { $G.Ok, $Green }
-            'failed' { $G.Bad, $Red }
-            'quiet' { $G.Pause, $Dim }
-        }
-        $tone = switch ($state) { 'running' { $Bright[$w.Kind] } 'failed' { $Red } default { $Dark[$w.Kind] } }
-        $status = "$mark $(Format-Age ($end - $w.Start))"
-        $doing = switch ($state) { 'done' { 'done' } 'failed' { 'failed' } 'quiet' { 'no activity for 10+ min' } default { if ($w.Log.Doing) { $w.Log.Doing } else { 'thinking' } } }
-        Show-Box $x $y $bw $G.Star $w.Name $tone @(
-            $null, @{ Text = $w.Task; Color = $White }, @{ Text = $doing; Color = $color })
-        Set-Text ($x + 2) ($y + 1) $w.Role $tone ($bw - 5 - $status.Length)
-        Set-Text ($x + $bw - 2 - $status.Length) ($y + 1) $status $color $status.Length
+function Show-Agent($w, $x, $y, $width, $height, $tick) {
+    $state = Get-State $w
+    $end = if ($state -eq 'running') { [datetime]::UtcNow } elseif ($w.Log.Last) { $w.Log.Last } else { $w.Start }
+    $mark, $color, $tone, $note = switch ($state) {
+        'running' { $Spin[$tick % $Spin.Count], $Bright[$w.Kind], $Bright[$w.Kind], '' }
+        'done' { $G.Ok, $Green, $Dark[$w.Kind], '' }
+        'failed' { $G.Bad, $Red, $Red, 'failed ' }
+        'quiet' { $G.Pause, $Dim, $Dark[$w.Kind], 'silent ' }
     }
+    Show-Border $x $y $width $height $G.Star $w.Name $w.Role $tone
+    Set-Text ($x + 2) ($y + 1) $w.Task $tone ($width - 4)
+    Show-Log ($x + 2) ($y + 2) ($width - 4) ($height - 4) $w.Log
+    Set-Text ($x + 2) ($y + $height - 2) "$mark $note$(Format-Age ($end - $w.Start))  $($G.Down) $(Format-Count $w.Log.Tokens)  $($w.Log.CallCount) calls" $color ($width - 4)
+}
+
+function Show-Bus($x, $y, $w, $h, $stacked) {
+    Set-Text $x $y ([string]$G.H * $w) $Dim $w
+    Set-Text ($x + 2) $y ' messages ' $Grey 20
+    $each = if ($stacked) { 2 } else { 1 }
+    $rows = @($script:bus | Select-Object -Last ([math]::Floor(($h - 1) / $each)))
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $e = $rows[$i]; $row = $y + 1 + $i * $each
+        $textColor = if ($e.Kind -eq 'bad') { $Red } else { $White }
+        Set-Text ($x + 1) $row $e.Time.ToLocalTime().ToString('HH:mm:ss') $Dim 8
+        Set-Text ($x + 11) $row $e.From (Get-NameColor $e.From) 12
+        $next = $x + 12 + $e.From.Length
+        Set-Text $next $row $G.To $Dim 1
+        Set-Text ($next + 2) $row $e.To (Get-NameColor $e.To) 12
+        if ($stacked) { Set-Text ($x + 3) ($row + 1) $e.Text $textColor ($w - 4) } else { Set-Text ($x + 40) $row $e.Text $textColor ($w - 41) }
+    }
+}
+
+function Update-Frame($width, $height, $tick) {
+    $script:canvas = New-Object ObsScreen $width, $height
+    if ($width -lt 70 -or $height -lt 20) { Set-Text 0 0 'Make the window at least 71 x 20.' $White $width; return }
+
+    # Wide window: clock and messages in a column on the right. Otherwise messages below and the time as text.
+    $wide = $width -ge 160
+    $side = if ($wide) { 58 } else { 0 }
+    $areaW = $width - $side
+    $busH = if ($wide) { 0 } else { [math]::Min(10, [math]::Floor($height / 4)) }
+    $areaH = $height - 3 - $busH
+    $script:room = [math]::Min(10, 2 * [math]::Max(1, [math]::Floor($areaH / 7)))
+
+    $clock = [datetime]::Now.ToString('h:mm tt', [cultureinfo]::InvariantCulture)
+    $corner = if ($wide) { $script:projectName } else { "$($script:projectName)  $clock" }
+    Set-Text 1 0 "$($G.Prompt) $($script:prompt)" $White ($areaW - $corner.Length - 4)
+    Set-Text ($areaW - $corner.Length - 1) 0 $corner $(if ($wide) { $Grey } else { $Green }) $corner.Length
+    if ($wide) {
+        Show-Clock ($areaW + 1) 0 ($side - 1) ([datetime]::Now)
+        Show-Bus ($areaW + 1) 7 ($side - 1) ($height - 9) $true
+    } else { Show-Bus 0 (1 + $areaH) $width $busH $false }
 
     $running = @($script:workers.Values | Where-Object { (Get-State $_) -eq 'running' }).Count
-    $hubDoing = if ($running -and $script:main.Idle) { 'waiting for agents' } elseif ($script:main.Idle) { 'idle, waiting for you' } elseif ($script:main.Doing) { $script:main.Doing } else { 'thinking' }
-    Show-Box $hubX $midY $bw $G.Hub 'orchestrator' $Cyan @(
-        @{ Text = "$running working, $($script:workers.Count) agents"; Color = $White }, @{ Text = $script:projectName; Color = $Grey }, @{ Text = $hubDoing; Color = $Cyan })
-
-    $busY = $lowY + 5
-    Set-Text 0 $busY ([string]$G.H * $width) $Dim $width
-    Set-Text 2 $busY ' message bus ' $Grey 20
-    $room = $height - $busY - 3
-    $rows = @($script:bus | Select-Object -Last $room)
-    for ($i = 0; $i -lt $rows.Count; $i++) {
-        $e = $rows[$i]; $y = $busY + 1 + $i
-        Set-Text 1 $y $e.Time.ToLocalTime().ToString('HH:mm:ss') $Dim 8
-        Set-Text 11 $y $e.From.PadLeft(12) (Get-NameColor $e.From) 12
-        if ($e.To) {
-            Set-Text 24 $y $G.To $Dim 1
-            Set-Text 26 $y $e.To (Get-NameColor $e.To) 12
+    $hubDoing = if ($running -and $script:main.Idle) { 'waiting for agents' } elseif ($script:main.Idle) { 'waiting for you' } elseif ($script:main.Doing) { $script:main.Doing } else { 'thinking' }
+    $agents = @($script:slots | Select-Object -First $script:room | Where-Object { $_ })
+    if (-not $script:mainFile) {
+        Show-Border 0 1 $areaW $areaH $G.Hub 'orchestrator' '' $Cyan
+        Set-Text 3 3 'Type to Claude in the pane below.' $White ($areaW - 6)
+        Set-Text 3 4 'Its work shows here after your first message, and every agent it starts gets a box.' $Grey ($areaW - 6)
+    } elseif (-not $agents) {
+        Show-Border 0 1 $areaW $areaH $G.Hub 'orchestrator' $hubDoing $Cyan
+        Show-Log 2 2 ($areaW - 4) ($areaH - 2) $script:main
+    } else {
+        $middle = if ($areaW -ge 100) { 36 } else { 0 }
+        $paneW = [math]::Floor(($areaW - $middle) / 2)
+        $rowCount = [math]::Ceiling($agents.Count / 2)
+        $paneH = [math]::Floor($areaH / $rowCount)
+        $hubX = $paneW + 6; $hubW = $areaW - 2 * $paneW - 12; $hubY = 1 + [math]::Floor(($areaH - 6) / 2)
+        for ($i = 0; $i -lt $agents.Count; $i++) {
+            $right = $i % 2
+            $y = 1 + $paneH * [math]::Floor($i / 2)
+            if ($middle) {
+                $from = $y + [math]::Floor($paneH / 2)
+                $to = [math]::Max($hubY + 1, [math]::Min($hubY + 4, $from))
+                if ($right) { Show-Link ($hubX + $hubW) $to ($areaW - $paneW - 1) $from $agents[$i] } else { Show-Link ($hubX - 1) $to $paneW $from $agents[$i] }
+            }
+            Show-Agent $agents[$i] $(if ($right) { $areaW - $paneW } else { 0 }) $y $paneW $paneH $tick
         }
-        Set-Text 40 $y $e.Text $(switch ($e.Kind) { 'msg' { $White } 'bad' { $Red } default { $Dim } }) ($width - 41)
+        if ($middle) {
+            Show-Border $hubX $hubY $hubW 6 $G.Hub 'orchestrator' '' $Cyan
+            Set-Text ($hubX + 2) ($hubY + 1) "$running working" $White ($hubW - 4)
+            Set-Text ($hubX + 2) ($hubY + 2) "$($script:workers.Count) agents in all" $Grey ($hubW - 4)
+            Set-Text ($hubX + 2) ($hubY + 3) "$($G.Down) $(Format-Count $script:main.Tokens)  $($script:main.CallCount) calls" $Grey ($hubW - 4)
+            Set-Text ($hubX + 2) ($hubY + 4) $hubDoing $Cyan ($hubW - 4)
+        }
     }
 
     $tones = @{ dim = $Grey; good = $Green; low = $Yellow; out = $Red; claude = $Bright.claude; codex = $Bright.codex; gemini = $Bright.gemini }
     $parts = @(Get-QuotaLine $script:quotas $true)
     if ((($parts | ForEach-Object { $_.Text }) -join '').Length -gt $width - 2) { $parts = @(Get-QuotaLine $script:quotas $false) }
+    if ($width -lt 80) { $parts = @($parts | Select-Object -Skip 1) }
     $x = 1
     foreach ($p in $parts) { Set-Text $x ($height - 2) $p.Text $tones[$p.Tone] ($width - $x); $x += $p.Text.Length }
 
-    $hidden = $running - @($script:slots | Where-Object { $_ -and (Get-State $_) -eq 'running' }).Count
-    $status = " $($G.Dot) $running working   $($script:sent) messages"
+    $logs = @($script:main) + @($script:workers.Values | ForEach-Object { $_.Log })
+    $sum = @{}; foreach ($k in 'CallCount', 'Added', 'Removed', 'Cost') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
+    $status = " $($G.Dot) $running working   $($sum.CallCount) calls   $($script:sent) messages"
+    if ($width -ge 100) { $status += "   Claude at API prices `$$($sum.Cost.ToString('0.00', [cultureinfo]::InvariantCulture))" }
+    $hidden = $running - @($agents | Where-Object { (Get-State $_) -eq 'running' }).Count
     if ($hidden -gt 0) { $status += "   $hidden more working, not shown" }
     Set-Text 0 ($height - 1) $status $White $width
-    Set-Text ($width - 8) ($height - 1) 'q quits' $Dim 8
+    $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
+    Set-Text ($width - 12 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
+    Set-Text ($width - 11 - $minus.Length) ($height - 1) $minus $Red $minus.Length
+    Set-Text ($width - 7) ($height - 1) 'q quits' $Dim 7
 }
 
 # ---------- run ----------
+Reset-View
 $first = Find-Session
-if (-not $first) { throw "No Claude Code session found for project '*$Project*' and session '$Session*' in $ClaudeRoot." }
+if (-not $first -and -not $Follow) { throw "No Claude Code session found for project '*$Project*' and session '$Session*' in $ClaudeRoot." }
 $script:quotas = @(Get-Quotas $CodexRoot)
-Open-Session $first
+if ($first) { Open-Session $first }
 
 if ($Once) {
+    Update-Frame $Width $Height 0
+    Update-Slots   # the first frame found out how many agents fit
     Update-Frame $Width $Height 0
     for ($y = 0; $y -lt $Height; $y++) { $script:canvas.Plain($y) }
     return
@@ -500,7 +651,7 @@ try {
     $shown = @{}; $tick = 0; $size = ''; $read = [datetime]::UtcNow; $slow = $asked = [datetime]::MinValue
     while ($true) {
         if ([Console]::KeyAvailable -and [Console]::ReadKey($true).KeyChar -eq 'q') { break }
-        if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { Update-All; $read = [datetime]::UtcNow }
+        if (([datetime]::UtcNow - $read).TotalSeconds -ge 1) { if (-not $script:mainFile) { Switch-Session }; Update-All; $read = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $asked).TotalMinutes -ge 10) { Start-GeminiQuota; $asked = [datetime]::UtcNow }
         if (([datetime]::UtcNow - $slow).TotalSeconds -ge 15) {
             $script:quotas = @(Get-Quotas $CodexRoot)
