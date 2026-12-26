@@ -135,14 +135,16 @@ function line() {
 
 // ---------- setup ----------
 function setup(on) {
+  // Not __filename: Scoop runs this through a link that stays the same after updates, and __filename resolves it.
+  const self = process.argv[1].replace(/\\/g, '/');
   const file = path.join(home, '.claude', 'settings.json'), backup = `${file}.before-obs`;
   const read = f => fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) : {};
-  const settings = read(file), ours = /statusline\.js/.test(settings.statusLine?.command) && settings.statusLine.command.replace(/\\/g, '/').includes(__dirname.replace(/\\/g, '/'));
+  const settings = read(file), ours = !!settings.statusLine?.command?.replace(/\\/g, '/').includes(self);
   if (on === ours) return;
   if (on) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (fs.existsSync(file)) fs.copyFileSync(file, backup);
-    settings.statusLine = { type: 'command', command: `node "${__filename.replace(/\\/g, '/')}"`, refreshInterval: 30 };
+    settings.statusLine = { type: 'command', command: `node "${self}"`, refreshInterval: 30 };
   } else {
     settings.statusLine = read(backup).statusLine;
   }
