@@ -10,5 +10,5 @@
     "extract_dir": "agent-obs",
     "bin": "obs.cmd",
     "post_install": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$dir\\install.ps1\" -LookOnly",
-    "pre_uninstall": "if ($cmd -eq 'uninstall') { powershell -NoProfile -ExecutionPolicy Bypass -File \"$dir\\install.ps1\" -Uninstall }"
+    "pre_uninstall": "if ($cmd -eq 'uninstall') { powershell -NoProfile -ExecutionPolicy Bypass -File \"$(Split-Path $dir)\\current\\install.ps1\" -Uninstall }"
 }
