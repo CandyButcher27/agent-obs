@@ -219,9 +219,8 @@ function Get-FirstTime($path) {
 $script:firstTimes = @{}
 $script:room = 6   # how many agents fit on the screen; Update-Frame sets it
 
-# A message between the orchestrator and an agent: counts it and sends a dot along the agent's link.
+# A message between the orchestrator and an agent sends a dot along the agent's link.
 function Send-Pulse($worker, $outward) {
-    $script:sent++
     if ($worker -and $script:loaded) { $worker.Pulse = @{ At = [datetime]::UtcNow; Out = $outward } }
 }
 
@@ -371,6 +370,9 @@ function Read-ClaudeLines($log, $worker) {
         $log.Idle = $row['message']['stop_reason'] -eq 'end_turn'
         $use = $row['message']['usage']
         if ($use -and $log.LastReply -ne $row['message']['id']) { $log.LastReply = $row['message']['id']; $log.Tokens += $use['output_tokens'] }
+        # What the model read for its last answer. Claude Code's own error messages have only zeros.
+        $read = if ($use) { [long]$use['input_tokens'] + [long]$use['cache_read_input_tokens'] + [long]$use['cache_creation_input_tokens'] }
+        if ($read) { $log.Context = $read }
         foreach ($b in $content) {
             if ($b['type'] -eq 'text' -and $b['text'].Trim()) { Add-Log $log 'say' (Format-Text $b['text']) }
             if ($b['type'] -ne 'tool_use') { continue }
@@ -478,7 +480,7 @@ function Read-GeminiLines($log, $worker) {
 }
 
 function New-Reader($path) { @{ Path = $path; Pos = [long]0; Calls = @{}; Last = $null; Doing = ''; Idle = $false
-    Lines = New-Object Collections.ArrayList; CallCount = 0; Tokens = 0; Added = 0; Removed = 0; LastReply = '' } }
+    Lines = New-Object Collections.ArrayList; CallCount = 0; Tokens = 0; Context = 0; Added = 0; Removed = 0; LastReply = '' } }
 
 function Find-Session {
     if ($Follow -and -not $script:mainFile) { return Get-ChildItem -Path "$ClaudeRoot\*\$Follow.jsonl" -File }
@@ -660,7 +662,6 @@ function Update-All {
 
 function Reset-View {
     $script:workers = [ordered]@{}   # path -> worker
-    $script:sent = 0
     $script:slots = @(); $script:cleared = $script:stopped = [datetime]::MinValue; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
     $script:notices = @{}; $script:launches = New-Object Collections.ArrayList; $script:loaded = $false
     $script:mainFile = $null; $script:main = New-Reader ''; $script:projectName = ''; $script:prompt = ''
@@ -877,6 +878,40 @@ function Show-Tasks($width, $y, $count, $tick) {
     }
 }
 
+function Format-Short($span) { if ($span.TotalSeconds -lt 60) { "$([math]::Max(0, [int][math]::Floor($span.TotalSeconds)))s" } else { Format-Minutes $span } }
+
+# The bottom line answers one question: does anything need you? The most urgent message wins.
+function Get-Attention($working) {
+    if (-not $script:mainFile) { return '', $White }
+    $now = [datetime]::UtcNow
+    $failed = @(Get-Visible | Where-Object { (Get-State $_) -eq 'failed' } | ForEach-Object { @{ Name = $_.Name; End = $_.Log.Last } }) +
+              @($script:visibleTasks | Where-Object { $_.State -eq 'failed' }) | Sort-Object { $_.End } -Descending
+    $failed = @($failed)
+    if ($failed) {
+        $name = [string]$failed[0].Name
+        if ($name.Length -gt 30) { $name = $name.Substring(0, 29) + [char]0x2026 }
+        $more = if ($failed.Count -gt 1) { "  and $($failed.Count - 1) more" }
+        return "$($G.Bad) $name failed  $(Format-Short ($now - $failed[0].End)) ago$more", $Red
+    }
+    if ($script:main.Calls.Values | Where-Object { $_['name'] -in 'AskUserQuestion', 'ExitPlanMode' }) { return "$($G.Prompt) Claude asks you something", $Yellow }
+    if ($working) {
+        $first = ($working | Sort-Object { $_.Start } | Select-Object -First 1).Start
+        return "$($G.Dot) $($working.Count) agent$(if ($working.Count -ne 1) { 's' }) working  longest $(Format-Short ($now - $first))", $Green
+    }
+    $silent = if ($script:main.Last) { $now - $script:main.Last } else { [timespan]::Zero }
+    if (-not $script:main.Idle) {
+        if ($silent.TotalMinutes -ge 10) { return "$($G.Pause) Claude silent  $(Format-Short $silent)", $Grey }
+        return "$($G.Dot) Claude working  $(Format-Short ($now - $script:cleared))", $Green
+    }
+    $tasks = @($script:visibleTasks | Where-Object { $_.State -eq 'running' })
+    if ($tasks) {
+        $first = ($tasks | Sort-Object { $_.Start } | Select-Object -First 1).Start
+        return "$($G.Dot) $($tasks.Count) background command$(if ($tasks.Count -ne 1) { 's' }) running  longest $(Format-Short ($now - $first))", $Green
+    }
+    if ($silent.TotalMinutes -ge 10) { return "$($G.Pause) Idle  $(Format-Short $silent)", $Grey }
+    "$($G.Prompt) Your turn  $(Format-Short $silent) ago", $Yellow
+}
+
 function Update-Frame($width, $height, $tick) {
     $script:canvas = New-Object ObsScreen $width, $height
     if ($width -lt 70 -or $height -lt 12) { Set-Text 0 0 'Make the window at least 71 x 12.' $White $width; return }
@@ -918,7 +953,7 @@ function Update-Frame($width, $height, $tick) {
     Set-Text 1 0 "$($G.Prompt) $($script:prompt)" $White ($width - $corner.Length - 4)
     Set-Text ($width - $corner.Length - 1) 0 $corner $Green $corner.Length
 
-    $running = @($script:workers.Values | Where-Object { (Get-State $_) -eq 'running' }).Count
+    $working = @($script:workers.Values | Where-Object { (Get-State $_) -eq 'running' }); $running = $working.Count
     $hubDoing = if ($running -and $script:main.Idle) { 'waiting for agents' }
         elseif ($script:main.Idle -and $script:visibleTasks[0].State -eq 'running') { 'waiting for tasks' }
         elseif ($script:main.Idle) { 'waiting for you' } elseif ($script:main.Doing) { $script:main.Doing } else { 'thinking' }
@@ -963,8 +998,9 @@ function Update-Frame($width, $height, $tick) {
     foreach ($p in $parts) { Set-Text $x ($height - 2) $p.Text $tones[$p.Tone] ($width - $x); $x += $p.Text.Length }
 
     $logs = @($script:main) + @($script:workers.Values | ForEach-Object { $_.Log })
-    $sum = @{}; foreach ($k in 'CallCount', 'Added', 'Removed') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
-    $status = " $($G.Dot) $running working   $($sum.CallCount) calls   $($script:sent) messages"
+    $sum = @{}; foreach ($k in 'Added', 'Removed') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
+    $message, $tone = Get-Attention $working
+    $status = " $message"
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     if ($hiddenTasks) { $status += "   $($script:visibleTasks.Count) background tasks, $hiddenTasks not shown" }
@@ -972,8 +1008,11 @@ function Update-Frame($width, $height, $tick) {
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
     $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  r refresh  q quits" } else { 'r refresh  q quits' }
     $timers = if ($script:mainFile) { "worked $(Format-Minutes $script:worked)" } else { '' }
+    $context = if ($script:main.Context) { "context $(Format-Count $script:main.Context)   " } else { '' }
     $timersAt = $width - $keys.Length - 8 - $minus.Length - $plus.Length - $timers.Length
+    if ($status.Length + 2 -le $timersAt - $context.Length) { $timers = $context + $timers; $timersAt -= $context.Length }
     Set-Text 0 ($height - 1) $status $White $width
+    Set-Text 1 ($height - 1) $message $tone $width
     if ($status.Length + 2 -le $timersAt) { Set-Text $timersAt ($height - 1) $timers $Grey $timers.Length }
     Set-Text ($width - $keys.Length - 5 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
     Set-Text ($width - $keys.Length - 4 - $minus.Length) ($height - 1) $minus $Red $minus.Length

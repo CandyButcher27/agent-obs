@@ -127,6 +127,8 @@ Every `obs` command opens a tab in the same window. Press Ctrl+Tab for the next 
 | Green and red lines | code added and removed |
 | Yellow box with double lines `>_` | A background command Claude started, with its last lines of output and how long it ran. `○` means stopped. In a low window it is one row instead. |
 | Blue box with thick lines `⇄` | An MCP server or connector that Claude or an agent used in the last minute: the action, how long it took, calls and errors. The name at the right is the agent that made the call. Inputs are not shown there. |
+| Message at the bottom left | the most urgent thing: a failure, a question from Claude, work in progress, or `Your turn` |
+| `context 142k` | what Claude read for its last answer, so how full its memory is. Claude Code shortens the conversation when it is nearly full. |
 | `worked 45m` | time Claude and its Claude agents worked across the whole session. Gaps over 10 minutes and time waiting for your next prompt are left out. |
 | `+71 -10` | lines that agents added and removed in this session |
 | Moving dot | a message between the orchestrator and an agent |

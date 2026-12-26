@@ -52,7 +52,7 @@ try {
     if ($KeepIn) { return }
 
     $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
-    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M', 'worked \dm   \+1 -1',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s') {
+    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M', 'worked \dm   \+1 -1',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', 'claude-3 failed  \dm ago  and 1 more', '10 agents', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s') {
         if ($frame -notmatch $want) { throw "missing: $want`n$frame" }
     }
     if ($frame -match '[+-] (same|end)') { throw 'shows an unchanged line as a change' }
@@ -216,5 +216,29 @@ try {
     foreach ($server in $script:servers.Values) { $server.Last.End = [datetime]::UtcNow.AddSeconds(-61) }
     Update-Servers
     if ($script:visibleServers.Count) { throw 'servers stay longer than a minute' }
+    # The bottom line: the most urgent thing first.
+    Reset-View
+    $script:mainFile = Get-Item "$root\claude\C--demo-shop\s1.jsonl"
+    $script:main = New-Reader "$root\line.jsonl"
+    $now = [datetime]::UtcNow
+    function Last-Line($width = 150) { Update-Frame $width 24 0; $script:canvas.Plain(23) }
+    function Expect($want) { $line = Last-Line; if ($line -notmatch $want) { throw "bottom line is not '$want': $line" } }
+    $row = Use 0 'q1' 'Bash' @{ command = 'x' }
+    $row.message.usage = @{ input_tokens = 2000; cache_read_input_tokens = 139000; cache_creation_input_tokens = 1000; output_tokens = 5 }
+    $empty = Use 1 'q2' 'Bash' @{ command = 'x' }
+    $empty.message.usage = @{ input_tokens = 0; output_tokens = 0 }
+    Save $script:main.Path @($row, $empty)
+    Read-ClaudeLines $script:main $null
+    $script:cleared = $now.AddSeconds(-125)
+    Expect 'Claude working  2m +context 142\.0k   worked 0m   \+0 -0'
+    if ((Last-Line 70) -notmatch 'Claude working  2m +worked 0m ') { throw "narrow bottom line: $(Last-Line 70)" }
+    $script:main.Last = $now.AddMinutes(-12); Expect 'Claude silent  12m'
+    $script:main.Idle = $true; Expect 'Idle  12m'
+    $script:main.Last = $now.AddSeconds(-130); Expect 'Your turn  2m ago'
+    $script:visibleTasks = @(@{ Name = 'job'; State = 'running'; Start = $now.AddSeconds(-200); Output = 'x'; Recent = @('x') }); Expect '1 background command running  longest 3m'
+    foreach ($n in 1, 2) { $script:workers["w$n"] = @{ Name = "claude-$n"; Kind = 'claude'; Role = 'x'; Task = 'x'; State = 'running'; Start = $now.AddSeconds(-400 * $n); Log = New-Reader 'x' }; $script:workers["w$n"].Log.Last = $now.AddSeconds(-34) }
+    Expect '2 agents working  longest 13m'
+    $script:main.Calls['ask'] = @{ name = 'AskUserQuestion' }; Expect 'Claude asks you something'
+    $script:workers.w2.State = 'failed'; Expect 'claude-2 failed  3\ds ago '
     'ok'
 } finally { if (-not $KeepIn -and (Test-Path $root)) { Remove-Item -Recurse -Force $root } }
