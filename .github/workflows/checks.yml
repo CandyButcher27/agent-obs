@@ -1,5 +1,10 @@
 name: checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_call:   # release.yml
+    inputs:
+      ref: { type: string, default: '' }
 permissions:
   contents: read
 jobs:
@@ -8,6 +13,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref }}" }
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File test_obs.ps1
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File test_obs_live.ps1
       - run: node test_statusline.js
@@ -16,6 +22,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref }}" }
       - shell: powershell
         run: |
           npm pack
@@ -32,6 +39,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref }}" }
       - shell: powershell
         run: |
           iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
