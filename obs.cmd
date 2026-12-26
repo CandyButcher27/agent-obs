@@ -8,7 +8,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0obs-start.ps1" %*
 if errorlevel 1 pause
 exit /b
 :watch
-start "" wt -w new --maximized --title obs powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0obs-live.ps1" %2 %3 %4 %5 %6 %7
+start "" wt -w new --maximized -p obs --title obs powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0obs-live.ps1" %2 %3 %4 %5 %6 %7
 exit /b
 :report
-start "" wt -w new --maximized --title "obs report" powershell -NoProfile -ExecutionPolicy Bypass -NoExit -File "%~dp0obs.ps1" %2 %3 %4 %5 %6 %7
+start "" wt -w new --maximized -p obs --title "obs report" powershell -NoProfile -ExecutionPolicy Bypass -NoExit -File "%~dp0obs.ps1" %2 %3 %4 %5 %6 %7
