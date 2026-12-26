@@ -8,11 +8,14 @@
 
 ![Five agents around the orchestrator in the upper pane, Claude Code with the status line in the lower pane](docs/live-view.png)
 
-<sub>Sample data: Claude, Codex and Gemini agents work on a web shop. Three still work, two are done.</sub>
+<sub>Sample data: Claude, Codex and Gemini agents work on a web shop. Three still work, two are done. The picture is from version 1.3: newer versions also have boxes for background commands and MCP servers, and a new bottom line.</sub>
 
 ## What you get
 
 - **A box for each agent:** role, task, tool calls, code changes, errors, time, output tokens
+- **Background commands**, each in its own box with its last lines of output
+- **MCP servers and connectors** in use, with their calls and errors
+- **What needs you:** a failed agent, a question from Claude, or your turn
 - **Usage left** in your 5-hour and weekly limits
 - **Cost** of the Claude, Codex and Gemini use at API prices, for today
 - **Lines changed** by all agents together, as `+71 -10`
@@ -38,6 +41,7 @@ Claude Code, Codex and `agy` already write a log for every session. The live vie
 
 - Windows with Windows PowerShell 5.1 (included in Windows) and [Windows Terminal](https://aka.ms/terminal)
 - [Claude Code](https://code.claude.com), signed in
+- You talk to Claude Code. Codex and Gemini agents show when Claude starts them, but `obs` cannot follow a session that you run in Codex, OpenCode or another tool yet.
 - Optional: Codex CLI, Gemini through `agy`, Node.js for the Claude usage limits
 
 ## Install
