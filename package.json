@@ -1,6 +1,6 @@
 {
   "name": "obs-agents",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "See what every Claude Code, Codex and Gemini agent is doing, live in Windows Terminal, with cost and usage limits",
   "keywords": ["claude-code", "codex", "gemini", "ai-agents", "observability", "windows-terminal", "statusline"],
   "license": "MIT",
