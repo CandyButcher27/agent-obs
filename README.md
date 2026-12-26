@@ -125,7 +125,7 @@ Every `obs` command opens a tab in the same window. Press Ctrl+Tab for the next 
 | `⠋` `✓` `✗` `○` | working, done, failed, silent for more than 10 minutes |
 | `↓ 7.2k` | output tokens |
 | Green and red lines | code added and removed |
-| Row above the limits or status line | A background command Claude started, how long it ran and its last line of output. `○` means stopped. |
+| Yellow box with double lines `>_` | A background command Claude started, with its last lines of output and how long it ran. `○` means stopped. In a low window it is one row instead. |
 | `worked 45m` | time Claude and its Claude agents worked across the whole session. Gaps over 10 minutes and time waiting for your next prompt are left out. |
 | `+71 -10` | lines that agents added and removed in this session |
 | Moving dot | a message between the orchestrator and an agent |

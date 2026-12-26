@@ -167,6 +167,8 @@ $G = @{ H = [char]0x2500; V = [char]0x2502; TL = [char]0x250C; TR = [char]0x2510
     Dot = [char]0x25CF; Path = [char]0x00B7; Star = [char]0x2731; Hub = [char]0x25C6; Ok = [char]0x2713; Bad = [char]0x2717
     Pause = [char]0x25CB
     Out = [char]0x2514; Down = [char]0x2193; Prompt = [char]0x276F }
+# Double lines: a background command, not an agent.
+$Double = @{ H = [char]0x2550; V = [char]0x2551; TL = [char]0x2554; TR = [char]0x2557; BL = [char]0x255A; BR = [char]0x255D }
 $Spin = 0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F | ForEach-Object { [char]$_ }
 
 # ---------- reading ----------
@@ -568,7 +570,7 @@ function Update-Tasks {
             if (-not $outputs.ContainsKey($path)) { $outputs[$path] = Get-TaskOutput $path }
             $output = $outputs[$path]
             if ($output) {
-                $task.Output = $output.Line
+                $task.Output = $output.Line; $task.Recent = $output.Recent
                 if ($task.State -eq 'running' -and $output.State) {
                     $task.State = $output.State; $task.End = $output.End
                 }
@@ -653,11 +655,11 @@ function Switch-Session {
 # ---------- drawing ----------
 function Set-Text($x, $y, [string]$s, $color, $max) { $script:canvas.Put($x, $y, $s, $color, $max) }
 
-function Show-Border($x, $y, $w, $h, $icon, $title, $right, $color) {
-    $line = [string]$G.H
-    Set-Text $x $y ($G.TL + $line * ($w - 2) + $G.TR) $color $w
-    for ($i = 1; $i -lt $h - 1; $i++) { Set-Text $x ($y + $i) ($G.V + ' ' * ($w - 2) + $G.V) $color $w }
-    Set-Text $x ($y + $h - 1) ($G.BL + $line * ($w - 2) + $G.BR) $color $w
+function Show-Border($x, $y, $w, $h, $icon, $title, $right, $color, $set = $G) {
+    $line = [string]$set.H
+    Set-Text $x $y ($set.TL + $line * ($w - 2) + $set.TR) $color $w
+    for ($i = 1; $i -lt $h - 1; $i++) { Set-Text $x ($y + $i) ($set.V + ' ' * ($w - 2) + $set.V) $color $w }
+    Set-Text $x ($y + $h - 1) ($set.BL + $line * ($w - 2) + $set.BR) $color $w
     $name = " $icon $title "
     Set-Text ($x + 2) $y $name $color ($w - 4)
     $space = $w - $name.Length - 6
@@ -752,17 +754,34 @@ function Get-TaskOutput($path) {
         $result.End = [IO.File]::GetLastWriteTimeUtc($path)
         $lines = @($lines | Select-Object -First ($lines.Count - 1))
     }
-    if ($lines) { $result.Line = $lines[-1] }
+    if ($lines) { $result.Line = $lines[-1]; $result.Recent = @($lines | Select-Object -Last 3) }
     $result
 }
 
+function Show-TaskBox($task, $x, $y, $width, $height, $tick) {
+    $mark, $color, $tone, $note = switch ($task.State) {
+        'running' { $Spin[$tick % $Spin.Count], $Yellow, $Yellow, '' }
+        'failed' { $G.Bad, $Red, $Red, 'failed ' }
+        'stopped' { $G.Pause, $Dim, $Dim, 'stopped ' }
+        default { $G.Ok, $Green, $Dim, '' }
+    }
+    Show-Border $x $y $width $height '>_' $task.Name 'background' $tone $Double
+    $end = if ($task.End) { $task.End } else { [datetime]::UtcNow }
+    $age = "$mark $note$(Format-Age ($end - $task.Start))"
+    $lines = @(if ($task.Output) { $task.Recent | Select-Object -Last ([math]::Max(1, $height - 3)) } elseif ($task.State -eq 'running') { 'no output yet' } else { 'no output' })
+    if ($height -lt 4) {
+        Set-Text ($x + 2) ($y + 1) $age $color ($width - 4)
+        Set-Text ($x + 4 + $age.Length) ($y + 1) $lines[-1] $Grey ($width - 6 - $age.Length)
+        return
+    }
+    for ($i = 0; $i -lt $lines.Count; $i++) { Set-Text ($x + 2) ($y + 1 + $i) $lines[$i] $Grey ($width - 4) }
+    Set-Text ($x + 2) ($y + $height - 2) $age $color ($width - 4)
+}
+
+# One row for each task, for a window too low for boxes.
 function Show-Tasks($width, $y, $count, $tick) {
     $now = [datetime]::UtcNow
     for ($i = 0; $i -lt $count; $i++) {
-        if ($i -eq 2 -and $script:visibleTasks.Count -gt 3) {
-            Set-Text 1 $y "$($script:visibleTasks.Count - 2) more background tasks" $Grey ($width - 1)
-            return
-        }
         $task = $script:visibleTasks[$i]
         $mark, $color = switch ($task.State) {
             'running' { $Spin[$tick % $Spin.Count], $Bright.claude }
@@ -787,11 +806,30 @@ function Update-Frame($width, $height, $tick) {
     $script:canvas = New-Object ObsScreen $width, $height
     if ($width -lt 70 -or $height -lt 12) { Set-Text 0 0 'Make the window at least 71 x 12.' $White $width; return }
 
+    $hiddenTasks = 0
     $areaH = $height - $(if ($script:inStatusLine) { 2 } else { 3 })
     if ($script:visibleTasks.Count) {
-        $rows = [math]::Min(3, [math]::Min($areaH - 9, $script:visibleTasks.Count))
-        $areaH -= $rows
-        if ($rows) { Show-Tasks $width ($areaH + 1) $rows $tick }
+        # More tasks: more boxes next to each other first, then more and lower rows. Agents keep about half of the height.
+        $count = $script:visibleTasks.Count
+        $free = [math]::Min($areaH - 9, [math]::Max(6, [math]::Floor($areaH / 2)))
+        if ($free -ge 3) {
+            $most = [math]::Floor($width / 28)
+            $rows = [math]::Min([math]::Ceiling($count / $most), [math]::Floor($free / 3))
+            $boxH = [math]::Min(6, [math]::Floor($free / $rows))
+            $fit = [math]::Min($count, $rows * $most)
+            $columns = [math]::Ceiling($fit / $rows)
+            $areaH -= $rows * $boxH
+            for ($i = 0; $i -lt $fit; $i++) {
+                $row = [math]::Floor($i / $columns)
+                $boxW = [math]::Floor($width / [math]::Min($columns, $fit - $row * $columns))   # a shorter last row gets wider boxes
+                Show-TaskBox $script:visibleTasks[$i] (($i % $columns) * $boxW) ($areaH + 1 + $row * $boxH) $boxW $boxH $tick
+            }
+        } else {
+            $fit = [math]::Min($free, $count)
+            $areaH -= $fit
+            if ($fit) { Show-Tasks $width ($areaH + 1) $fit $tick }
+        }
+        $hiddenTasks = $count - $fit
     }
     $middle = if ($width -ge 100) { 36 } else { 0 }
     $sideW = [math]::Floor(($width - $middle) / 2)
@@ -851,6 +889,7 @@ function Update-Frame($width, $height, $tick) {
     $status = " $($G.Dot) $running working   $($sum.CallCount) calls   $($script:sent) messages"
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
+    if ($hiddenTasks) { $status += "   $($script:visibleTasks.Count) background tasks, $hiddenTasks not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
     $keys = if ($Follow -and $width -ge 100) { "drag $([char]0x2195)  q quits" } else { 'q quits' }
     $timers = if ($script:mainFile) { "worked $(Format-Minutes $script:worked)" } else { '' }

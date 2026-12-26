@@ -117,15 +117,29 @@ try {
     Save $script:main.Path $rows
     Read-ClaudeLines $script:main $null
     Update-Tasks
-    Update-Frame 120 20 0
-    if ($script:canvas.Plain(1) -notmatch 'waiting for tasks' -or $script:canvas.Plain(16) -notmatch 'job4 +\dm \d\ds +42%$') { throw 'missing running task or output' }
-    if ($script:canvas.Plain(17) -notmatch 'job2 +0m 10s' -or $script:visibleTasks.Count -ne 2) { throw 'wrong linger or failure' }
+    Update-Frame 120 14 0
+    if ($script:canvas.Plain(1) -notmatch 'waiting for tasks' -or $script:canvas.Plain(10) -notmatch 'job4 +\dm \d\ds +42%$') { throw 'missing running task or output' }
+    if ($script:canvas.Plain(11) -notmatch 'job2 +0m 10s' -or $script:visibleTasks.Count -ne 2) { throw 'wrong linger or failure' }
     if ($script:tasks.u1.State -ne 'done' -or $script:tasks.u1.End -ne (ConvertTo-Time (At 11))) { throw 'wrong completion' }
     if ($script:tasks.u3.State -ne 'stopped' -or $script:tasks.u3.End -ne (ConvertTo-Time (At 13))) { throw 'wrong stop' }
     $Linger = 9999
     Update-Tasks
-    Update-Frame 120 20 0
-    if ($script:canvas.Plain(17) -notmatch '2 more background tasks') { throw 'missing task count' }
+    Update-Frame 120 14 0
+    if ($script:canvas.Plain(13) -notmatch '4 background tasks, 2 not shown') { throw 'missing task count' }
+    # A higher window: boxes with a double border. More tasks give more and lower boxes; only what cannot fit is counted.
+    $few = $script:visibleTasks
+    foreach ($case in @(4, 24, 4, 1), @(5, 24, 5, 2), @(12, 24, 12, 3), @(14, 24, 12, 3), @(4, 15, 4, 1)) {
+        $count, $high, $boxes, $rows = $case
+        $script:visibleTasks = @(1..$count | ForEach-Object { $few[0] })
+        Update-Frame 120 $high 0
+        $lines = 0..($high - 1) | ForEach-Object { $script:canvas.Plain($_) }
+        $found = [regex]::Matches(($lines -join "`n"), "$([char]0x2554)$([char]0x2550) >_ job4 ").Count
+        $foundRows = @($lines | Where-Object { $_ -match '>_ job4 ' }).Count
+        if ($found -ne $boxes -or $foundRows -ne $rows) { throw "$count tasks in $high lines: $found boxes in $foundRows rows`n$($lines -join "`n")" }
+        if (($lines[-1] -match 'not shown') -ne ($boxes -lt $count)) { throw "wrong count of hidden tasks: $($lines[-1])" }
+        if (($lines -join "`n") -notmatch "42% +$([char]0x2551)") { throw "no output in a task box`n$($lines -join "`n")" }
+    }
+    $script:visibleTasks = $few
     [IO.File]::AppendAllText($script:main.Path, "$next`n")
     Read-ClaudeLines $script:main $null
     if ([ObsTime]::Worked($script:active, $script:prompts, 600, $false) -ne 15) { throw 'wrong incremental work time' }
@@ -136,8 +150,8 @@ try {
     [IO.File]::WriteAllText($state, '')
     $task.ReadAt = [datetime]::MinValue
     Update-Tasks
-    Update-Frame 120 20 0
-    if ($script:canvas.Plain(17) -notmatch 'no output yet$') { throw 'wrong empty running row' }
+    Update-Frame 120 14 0
+    if ($script:canvas.Plain(11) -notmatch 'no output yet$') { throw 'wrong empty running row' }
     [IO.File]::WriteAllText($state, "[killed]`nmore [exited with code 0]")
     $task.ReadAt = [datetime]::MinValue
     Update-Tasks
@@ -149,8 +163,8 @@ try {
     [IO.File]::WriteAllText($state, '[killed]')
     $script:tasks.u4 = @{ Path = $state; State = 'running'; ReadAt = [datetime]::MinValue; Start = $t0; Name = 'job4' }
     Update-Tasks
-    Update-Frame 120 20 0
-    if ($script:canvas.Plain(17) -notmatch 'no output$') { throw 'wrong empty stopped row' }
+    Update-Frame 120 14 0
+    if ($script:canvas.Plain(11) -notmatch 'no output$') { throw 'wrong empty stopped row' }
     foreach ($case in @{'[exited with code 0]'='done'; '[exited with code 1]'='failed'; '[killed]'='stopped'}.GetEnumerator()) {
         $task = $script:tasks.u4 = @{ Path = $state; State = 'running'; ReadAt = [datetime]::MinValue; Start = $t0; Name = 'job4' }
         [IO.File]::WriteAllText($state, "progress`r`n$($case.Key)`n `n")
