@@ -1,0 +1,14 @@
+{
+    "version": "1.0.0",
+    "description": "See what every Claude Code, Codex and Gemini agent is doing, live in Windows Terminal, with cost and usage limits",
+    "homepage": "https://github.com/CandyButcher27/agent-obs",
+    "license": "MIT",
+    "notes": "Close all Windows Terminal windows once to load the look. Turn on the status line with: obs statusline",
+    "suggest": { "Node.js for the status line": "nodejs" },
+    "url": "https://github.com/CandyButcher27/agent-obs/releases/download/v1.0.0/agent-obs-1.0.0.zip",
+    "hash": "0e9f0789f835e3440f529a88949057f8b4f07f0efa484faf8445afe632bae639",
+    "extract_dir": "agent-obs",
+    "bin": "obs.cmd",
+    "post_install": "powershell -NoProfile -ExecutionPolicy Bypass -File \"$dir\\install.ps1\" -LookOnly",
+    "pre_uninstall": "if ($cmd -eq 'uninstall') { powershell -NoProfile -ExecutionPolicy Bypass -File \"$dir\\install.ps1\" -Uninstall }"
+}
