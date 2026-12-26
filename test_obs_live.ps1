@@ -45,12 +45,13 @@ try {
         @{ type = 'PLANNER_RESPONSE'; status = 'DONE'; created_at = At 12; model = 'gemini-x-high'; tool_calls = @(@{ name = 'read_file'; args = @{ Path = '"C:/a/diff.md"' } }) },
         @{ type = 'GENERIC'; status = 'ERROR'; created_at = At 13; error = 'file does not exist' },
         @{ type = 'PLANNER_RESPONSE'; status = 'DONE'; created_at = At 14; model = 'gemini-x-high'; content = 'two bugs found' })
+    Save ($gem -f 'g3') @(@{ type = 'USER_INPUT'; status = 'DONE'; created_at = At 10; content = 'out of quota' }, @{ type = 'x' })
     Save ($gem -f 'g2') @(@{ type = 'USER_INPUT'; status = 'DONE'; created_at = At -900; content = 'other-session' }, @{ type = 'x' })
     (Get-Item -LiteralPath ($gem -f 'g1')).LastWriteTimeUtc = $t0.AddSeconds(20)   # the end time of a Gemini run
     if ($KeepIn) { return }
 
     $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
-    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '9 agents', '14 messages', 'failed', '1\.5k +1 calls', '\+1 -1', 'prices \$0\.30 ', '0m 30s') {
+    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', 'prices \$0\.30 ', '0m 30s') {
         if ($frame -notmatch $want) { throw "missing: $want`n$frame" }
     }
     if ($frame -match '[+-] (same|end)') { throw 'shows an unchanged line as a change' }

@@ -243,7 +243,7 @@ function Read-CodexLines($log, $worker) {
         $log.Last = $time
         if ($row['type'] -eq 'turn_context') { $worker.Role = "$($p['model']) $($p['effort'])"; continue }
         switch ($p['type']) {
-            'task_started' { $worker.State = 'running'; $worker.Reported = $false }
+            'task_started' { $worker.State = 'running'; $worker.Asked = $time; $worker.Reported = $false }
             'task_complete' {
                 $worker.State = 'done'; $worker.Reported = $true
                 Send-Pulse $worker $false
@@ -278,12 +278,11 @@ function Read-GeminiLines($log, $worker) {
         if (-not $row['created_at']) { continue }
         $time = ConvertTo-Time $row['created_at']
         $log.Last = $time
-        $log.Error = $row['status'] -eq 'ERROR'
         if ($row['model']) { $worker.Role = $row['model']; $log.Tokens += $row['output_tokens'] }
         if ($row['type'] -eq 'USER_INPUT') {
-            $worker.State = 'running'; $worker.Reported = $false
+            $worker.State = 'running'; $worker.Asked = $time; $worker.Reported = $false
             if (-not $worker.Task) { $worker.Task = Format-Text ($row['content'] -replace '</?USER_REQUEST>' -replace '^\s*/plan\b') }
-        } elseif ($log.Error) {
+        } elseif ($row['status'] -eq 'ERROR') {
             Add-Log $log 'bad' $row['error']
         } elseif ($row['type'] -eq 'PLANNER_RESPONSE' -and $row['tool_calls']) {
             foreach ($c in $row['tool_calls']) {
@@ -299,13 +298,9 @@ function Read-GeminiLines($log, $worker) {
             Send-Pulse $worker $false
         }
     }
-    # agy writes no line when it gives up or is stopped, only the error before it.
-    if ($log.Error -and $worker.State -eq 'running' -and ([datetime]::UtcNow - $log.Last).TotalMinutes -gt 5) {
-        $worker.State = 'failed'
-    }
 }
 
-function New-Reader($path) { @{ Path = $path; Pos = [long]0; Calls = @{}; Last = $null; Doing = ''; Idle = $false; Error = $false
+function New-Reader($path) { @{ Path = $path; Pos = [long]0; Calls = @{}; Last = $null; Doing = ''; Idle = $false
     Lines = New-Object Collections.ArrayList; CallCount = 0; Tokens = 0; Cost = 0; Added = 0; Removed = 0; LastReply = '' } }
 
 function Find-Session {
@@ -350,11 +345,21 @@ function Find-NewWorkers {
     foreach ($f in $new) {
         $script:counts[$f.Kind]++
         $w = @{ Name = "$($f.Kind)-$($script:counts[$f.Kind])"; Kind = $f.Kind; Id = $f.File.BaseName -replace '^agent-', ''
-            Role = $f.Kind; Task = ''; State = 'running'; Start = $f.Start; Pulse = $null; ToolUseId = $null
+            Role = $f.Kind; Task = ''; State = 'running'; Start = $f.Start; Asked = $f.Start; Pulse = $null; ToolUseId = $null
             MetaPath = $f.File.FullName -replace '\.jsonl$', '.meta.json'; Log = New-Reader $f.File.FullName
             Reported = $false; Resumed = $false; Announced = $false }
         $script:workers[$f.File.FullName] = $w
     }
+}
+
+# Codex and Gemini write no last line when they are stopped or out of quota. A run needs a process that is older than its prompt.
+function Test-Process($w) {
+    $name = if ($w.Kind -eq 'gemini') { 'agy' } else { 'codex' }
+    foreach ($p in Get-Process $name -ErrorAction Ignore) {
+        if (-not $AllRuns -and $p.Path -like '*\WindowsApps\*') { continue }   # the Codex desktop app
+        if (-not $p.StartTime -or $p.StartTime.ToUniversalTime() -le $w.Asked.AddSeconds(10)) { return $true }
+    }
+    $false
 }
 
 function Update-Worker($w) {
@@ -366,6 +371,10 @@ function Update-Worker($w) {
         }
     }
     switch ($w.Kind) { 'claude' { Read-ClaudeLines $w.Log $w } 'codex' { Read-CodexLines $w.Log $w } 'gemini' { Read-GeminiLines $w.Log $w } }
+    if ($w.Kind -ne 'claude' -and $w.State -eq 'running' -and ([datetime]::UtcNow - $w.Log.Last).TotalSeconds -gt 15 -and -not (Test-Process $w)) {
+        $w.State = 'failed'
+        Add-Log $w.Log 'bad' 'stopped without an answer'
+    }
     if (-not $w.Announced) {
         $w.Announced = $true
         Send-Pulse $w $true
