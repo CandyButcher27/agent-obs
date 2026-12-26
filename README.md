@@ -6,9 +6,9 @@
 
 `obs` opens one Windows Terminal window. Run it again and the next session becomes a new tab there. You type to Claude Code in the lower pane. The upper pane shows every agent that Claude starts, each with its own live log.
 
-![Five agents around the orchestrator in the upper pane, Claude Code with the status line in the lower pane](docs/live-view.png)
+![Five agents around the orchestrator, two background commands and two MCP servers in the upper pane, Claude Code with the status line in the lower pane](docs/live-view.png)
 
-<sub>Sample data: Claude, Codex and Gemini agents work on a web shop. Three still work, two are done. The picture is from version 1.3: newer versions also have boxes for background commands and MCP servers, and a new bottom line.</sub>
+<sub>Sample data: Claude, Codex and Gemini agents work on a web shop. Three still work, two are done. Below them: two background commands and two MCP servers.</sub>
 
 ## What you get
 
@@ -122,6 +122,8 @@ To resize the panes, drag the last row of the live view, marked `drag ↕`, up o
 Every `obs` command opens a tab in the same window. Press Ctrl+Tab for the next tab, or Ctrl+Alt and a number for a certain one. Drag a tab out to give it its own window.
 
 ## Read the screen
+
+![Yellow double-line boxes for a load test and a dev server, blue thick-line boxes for the github and Chrome MCP servers, and the bottom line](docs/boxes.png)
 
 | Sign | Meaning |
 |---|---|
