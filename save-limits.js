@@ -1,6 +1,5 @@
 // Claude Code gives its limits only to the status line. This keeps them in ~/.claude/usage-limits.json for obs.
-// As a status line command: node save-limits.js
-// From your own status line script: require('/path/to/save-limits.js')(data.rate_limits)
+// statusline.js uses it. From your own status line script: require('/path/to/save-limits.js')(data.rate_limits)
 const fs = require('fs'), os = require('os'), path = require('path');
 
 // An idle session repeats old numbers, so the later window wins, and within one window the higher use wins.
@@ -24,15 +23,3 @@ function saveLimits(limits, file = path.join(os.homedir(), '.claude', 'usage-lim
 }
 
 module.exports = saveLimits;
-
-if (require.main === module) {
-  let raw = '';
-  process.stdin.on('data', chunk => raw += chunk);
-  process.stdin.on('end', () => {
-    let data = {};
-    try { data = JSON.parse(raw); } catch {}
-    saveLimits(data.rate_limits);
-    const left = k => data.rate_limits?.[k]?.used_percentage == null ? '-' : `${Math.round(100 - data.rate_limits[k].used_percentage)}%`;
-    console.log(`${data.model?.display_name ?? 'Claude'} | left: 5h ${left('five_hour')}, week ${left('seven_day')}`);
-  });
-}
