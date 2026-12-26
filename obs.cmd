@@ -1,0 +1,14 @@
+@echo off
+rem obs [folder]         Claude Code with the live view above it (outside a project it asks which one)
+rem obs watch [options]  only the live view, for a session that runs elsewhere
+rem obs report [options] the numbers
+if /i "%~1"=="report" goto report
+if /i "%~1"=="watch" goto watch
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0obs-start.ps1" %*
+if errorlevel 1 pause
+exit /b
+:watch
+start "" wt -w new --maximized --title obs powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0obs-live.ps1" %2 %3 %4 %5 %6 %7
+exit /b
+:report
+start "" wt -w new --maximized --title "obs report" powershell -NoProfile -ExecutionPolicy Bypass -NoExit -File "%~dp0obs.ps1" %2 %3 %4 %5 %6 %7
