@@ -8,7 +8,7 @@
 
 ![Five agents around the orchestrator in the upper pane, Claude Code with the status line in the lower pane](docs/live-view.png)
 
-<sub>Sample data: Claude, Codex and Gemini agents work on a web shop. Two still work, two are done, one failed.</sub>
+<sub>Sample data: Claude, Codex and Gemini agents work on a web shop. Three still work, two are done.</sub>
 
 ## What you get
 
@@ -19,7 +19,7 @@
 - **Codex and Gemini** (`agy`) runs too, when Claude starts them from its shell
 - **A report** on success rate, latency, retries, tools, tokens and cost for any number of days
 
-It is plain PowerShell, with nothing to compile and no packages to install.
+It is plain PowerShell, with nothing to compile and no other packages needed.
 
 ## How it works
 
@@ -42,15 +42,23 @@ Claude Code, Codex and `agy` already write a log for every session. The live vie
 
 ## Install
 
-In PowerShell:
+Choose one. All of them give you the `obs` command and the look.
+
+**Scoop**
+
+```powershell
+scoop install https://raw.githubusercontent.com/CandyButcher27/agent-obs/main/bucket/agent-obs.json
+```
+
+**PowerShell only**
 
 ```powershell
 irm https://raw.githubusercontent.com/CandyButcher27/agent-obs/main/get.ps1 | iex
 ```
 
-This puts agent-obs in `%LOCALAPPDATA%\agent-obs`. Run the same line again to update; it replaces files you changed there. You can read [get.ps1](get.ps1) and [install.ps1](install.ps1) first, both are short.
+This puts agent-obs in `%LOCALAPPDATA%\agent-obs`. You can read [get.ps1](get.ps1) and [install.ps1](install.ps1) first, both are short.
 
-**With git instead:**
+**Git**
 
 ```powershell
 git clone https://github.com/CandyButcher27/agent-obs
@@ -58,9 +66,19 @@ cd agent-obs
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Both ways add one small file, `obs.cmd`, to a folder that is already on your PATH. If you move the `agent-obs` folder, run `install.ps1` again.
+If you move this folder later, run `install.ps1` again.
 
-They also add the night sky look, as two extra Windows Terminal profiles, `obs` and `obs claude`. Your other profiles keep their look. Close all Windows Terminal windows once to load it. To use your own pictures, replace `sky.jpg` and `hill.jpg` in the `look` folder; dark ones keep the text readable. Terminal keeps old pictures in memory until all its windows are closed.
+Then close all Windows Terminal windows once, so that Terminal loads the look.
+
+**Update**
+
+| Installed with | Run |
+|---|---|
+| Scoop | `scoop update agent-obs` |
+| PowerShell | the install line again |
+| Git | `git pull` |
+
+**The look** is two extra Windows Terminal profiles, `obs` and `obs claude`, with a night sky. Your other profiles stay as they are. To use your own pictures, replace `sky.jpg` and `hill.jpg` in the `look` folder; dark ones keep the text readable. Updates bring the original pictures back.
 
 ## Try it
 
@@ -90,6 +108,8 @@ Claude decides when to start agents and does small tasks alone. Ask for subagent
 | `obs watch -Linger 60` | the same, but finished agents stay for 60 seconds, not 5 |
 | `obs watch -AllRuns` | also Codex and Gemini runs that this session did not start |
 | `obs report -Days 7` | the report |
+| `obs statusline` | nothing; it turns on the [status line](#status-line) |
+| `obs uninstall` | nothing; see [Uninstall](#uninstall) |
 
 Press `q` in the live view to close it. Click a pane, or press Alt and an arrow key, to move between the two.
 
@@ -125,10 +145,10 @@ claude  5h 70% (2h 13m)  week 55% (2d 3h)  $6.00   |   codex  5h 86% (2h 11m)  w
 It needs Node.js. It is not on by default, because it replaces your current status line. To turn it on:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agent-obs\install.ps1" -StatusLine
+obs statusline
 ```
 
-If you used git, use the path of your own folder. Your old settings are kept in `~/.claude/settings.json.before-obs`.
+Your old settings are kept in `~/.claude/settings.json.before-obs`.
 
 **You want to keep your own status line:** add this line to a Node script, where `data` is the parsed input. `obs` then shows the limits in the live view.
 
@@ -149,7 +169,7 @@ Claude Code gives its limits only to the status line. Without one of these two, 
 
 | You see | Do this |
 |---|---|
-| `obs` is not recognized | Run `install.ps1` again, then open a new terminal |
+| `obs` is not recognized | Open a new terminal. If that does not help, install again. |
 | "Type to Claude in the pane below" does not go away | Send Claude a first message. Its log starts only then. |
 | No agent boxes | Claude is working alone. Ask it for subagents. |
 | `claude unknown` | See [Status line](#status-line) |
@@ -168,10 +188,16 @@ Claude Code gives its limits only to the status line. Without one of these two, 
 ## Uninstall
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agent-obs\install.ps1" -Uninstall
+obs uninstall
 ```
 
-This removes `obs`, the look and the saved usage numbers, and brings back your old status line. Then delete the `agent-obs` folder.
+This removes the look, the status line and the saved usage numbers, and brings back your old status line. Then remove the program:
+
+| Installed with | Run |
+|---|---|
+| Scoop | `scoop uninstall agent-obs` (does `obs uninstall` for you) |
+| PowerShell | delete `%LOCALAPPDATA%\agent-obs` |
+| Git | delete the `agent-obs` folder |
 
 ## Contribute
 
@@ -186,6 +212,7 @@ node test_statusline.js
 | File | Does |
 |---|---|
 | `get.ps1`, `install.ps1` | download, install, uninstall |
+| `package.json`, `bucket/` | the npm and Scoop packages |
 | `obs-start.ps1` | lets you choose a folder and opens the window with both panes |
 | `obs-live.ps1` | the live view |
 | `obs.ps1` | the report |
