@@ -23,6 +23,8 @@ Add-Type -AssemblyName System.Web.Extensions
 if (-not ('ObsScreen' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
 public class ObsScreen {
     readonly int w, h; readonly char[] cells; readonly int[] colors;
@@ -46,6 +48,29 @@ public class ObsScreen {
             sb.Append(cells[i]);
         }
         return sb.ToString();
+    }
+}
+public static class ObsTime {
+    // The seconds in which a log got a message. Reads the whole file, unlike Read-NewLines.
+    public static void Read(Stream log, SortedSet<long> seconds) {
+        const string key = "\"timestamp\":\"";
+        using (var r = new StreamReader(log)) {
+            string line; DateTimeOffset t;
+            while ((line = r.ReadLine()) != null) {
+                if (line.IndexOf("\"type\":\"user\"", StringComparison.Ordinal) < 0 && line.IndexOf("\"type\":\"assistant\"", StringComparison.Ordinal) < 0) continue;
+                int at = line.IndexOf(key, StringComparison.Ordinal);
+                if (at < 0) continue;
+                at += key.Length;
+                int end = line.IndexOf('"', at);
+                if (end > 0 && DateTimeOffset.TryParse(line.Substring(at, end - at), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out t)) seconds.Add(t.UtcTicks / TimeSpan.TicksPerSecond);
+            }
+        }
+    }
+    // A longer silence than maxGap seconds is a break.
+    public static long Worked(SortedSet<long> seconds, long maxGap) {
+        long sum = 0, last = long.MinValue / 2;
+        foreach (long s in seconds) { if (s - last <= maxGap) sum += s - last; last = s; }
+        return sum;
     }
 }
 '@
@@ -425,6 +450,8 @@ function Update-All {
     Find-NewWorkers
     Read-ClaudeLines $script:main $null
     foreach ($w in @($script:workers.Values)) { Update-Worker $w }
+    foreach ($last in @($script:main.Last) + @($script:workers.Values | ForEach-Object { $_.Log.Last })) { if ($last) { [void]$script:active.Add([math]::Floor($last.Ticks / [timespan]::TicksPerSecond)) } }
+    $script:worked = [timespan]::FromSeconds([ObsTime]::Worked($script:active, 600))
     Update-Slots
     $script:loaded = $true
 }
@@ -435,6 +462,17 @@ function Reset-View {
     $script:slots = @(); $script:cleared = $script:stopped = [datetime]::MinValue; $script:counts = @{ claude = 0; codex = 0; gemini = 0 }
     $script:notices = @{}; $script:launches = New-Object Collections.ArrayList; $script:loaded = $false
     $script:mainFile = $null; $script:main = New-Reader ''; $script:projectName = ''; $script:prompt = ''
+    $script:active = New-Object 'Collections.Generic.SortedSet[long]'; $script:worked = [timespan]::Zero; $script:opened = $null
+}
+
+# When the Claude window opened this session. Nothing for a session that is not open any more.
+function Get-OpenTime($id) {
+    foreach ($f in Get-ChildItem -Path "$(Split-Path $ClaudeRoot)\sessions\*.json" -File -ErrorAction Ignore) {
+        try { $s = $json.DeserializeObject([IO.File]::ReadAllText($f.FullName)) } catch { continue }   # half written
+        if ($s['sessionId'] -ne $id) { continue }
+        $ms = if ($s['sessionSince']) { $s['sessionSince'] } else { $s['startedAt'] }   # sessionSince: after /clear or /resume
+        if ($ms) { return [DateTimeOffset]::FromUnixTimeMilliseconds($ms).UtcDateTime }
+    }
 }
 
 function Open-Session($file) {
@@ -443,6 +481,11 @@ function Open-Session($file) {
     $script:main = New-Reader $file.FullName
     $script:subDir = Join-Path ($file.FullName -replace '\.jsonl$', '') 'subagents'
     $script:projectName = (($file.Directory.Name -split '-') | Select-Object -Last 2) -join '-'
+    $script:opened = Get-OpenTime $file.BaseName
+    [ObsTime]::Read((Open-Shared $file.FullName), $script:active)
+    if (Test-Path -LiteralPath $script:subDir) {
+        Get-ChildItem -LiteralPath $script:subDir -Recurse -Filter agent-*.jsonl -File | ForEach-Object { [ObsTime]::Read((Open-Shared $_.FullName), $script:active) }
+    }
     Update-All
     Update-All   # Codex and Gemini runs are matched against the shell calls that the first pass read
 }
@@ -505,6 +548,8 @@ function Format-Count($n) { if ($n -ge 1e6) { '{0:0.0}M' -f ($n / 1e6) } elseif 
 function Format-Age($span) {
     if ($span.TotalHours -ge 1) { '{0}h {1:00}m' -f [math]::Floor($span.TotalHours), $span.Minutes } else { '{0}m {1:00}s' -f $span.Minutes, $span.Seconds }
 }
+
+function Format-Minutes($span) { if ($span.TotalHours -ge 1) { '{0}h {1:00}m' -f [math]::Floor($span.TotalHours), $span.Minutes } else { "$($span.Minutes)m" } }
 
 function Show-Link($x1, $y1, $x2, $y2, $worker) {
     $n = [math]::Max([math]::Abs($x2 - $x1), [math]::Abs($y2 - $y1))
@@ -619,9 +664,17 @@ function Update-Frame($width, $height, $tick) {
     }
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
-    Set-Text 0 ($height - 1) $status $White $width
-    foreach ($kind in $Bright.Keys) { $at = $status.IndexOf(" $kind `$"); if ($at -ge 0) { Set-Text ($at + 1) ($height - 1) $kind $Bright[$kind] ($width - $at - 1) } }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
+    $timers = ''
+    if ($script:mainFile) {
+        if ($script:opened) { $timers = "open $(Format-Minutes ([datetime]::UtcNow - $script:opened))  " }
+        $timers += "worked $(Format-Minutes $script:worked)"
+    }
+    $timersAt = $width - 15 - $minus.Length - $plus.Length - $timers.Length
+    if ($status.Length + 2 -gt $timersAt) { $status = $status.Replace('this session at API prices: ', '') }
+    Set-Text 0 ($height - 1) $status $White $width
+    if ($status.Length + 2 -le $timersAt) { Set-Text $timersAt ($height - 1) $timers $Grey $timers.Length }
+    foreach ($kind in $Bright.Keys) { $at = $status.IndexOf(" $kind `$"); if ($at -ge 0) { Set-Text ($at + 1) ($height - 1) $kind $Bright[$kind] ($width - $at - 1) } }
     Set-Text ($width - 12 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
     Set-Text ($width - 11 - $minus.Length) ($height - 1) $minus $Red $minus.Length
     Set-Text ($width - 7) ($height - 1) 'q quits' $Dim 7

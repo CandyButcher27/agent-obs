@@ -51,13 +51,16 @@ try {
     if ($KeepIn) { return }
 
     $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
-    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s', 'claude \$0\.30 \| codex \$0\.00 \| gemini \$0\.00') {
+    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M', 'worked \dm   \+1 -1',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s', 'claude \$0\.30 \| codex \$0\.00 \| gemini \$0\.00') {
         if ($frame -notmatch $want) { throw "missing: $want`n$frame" }
     }
     if ($frame -match '[+-] (same|end)') { throw 'shows an unchanged line as a change' }
     foreach ($n in 2, 4, 5, 6, 7) { if ($frame -notmatch "$([char]0x2731) claude-$n ") { throw "working agent claude-$n has no box`n$frame" } }
     if ($frame -match '\dh \d\dm +.{0,4}1\.5k') { throw "counts time from before an agent began`n$frame" }
     if ($frame -match 'other-session') { throw 'shows a run of another session' }
+    $seconds = New-Object 'Collections.Generic.SortedSet[long]'
+    foreach ($m in 32, 0, 5, 30) { [void]$seconds.Add($m) }
+    if ([ObsTime]::Worked($seconds, 10) -ne 7) { throw 'counts a break as work' }
     # A short window: every agent still has a box.
     $small = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 150 -Height 18) -join "`n"
     foreach ($name in @(1..7 | ForEach-Object { "claude-$_" }) + 'codex-1', 'gemini-1') { if ($small -notmatch "$([char]0x2731) $name ") { throw "no box for $name in a short window`n$small" } }
@@ -84,8 +87,10 @@ try {
     [void](New-Item -ItemType Directory -Force (Split-Path $state))
     [IO.File]::WriteAllText($state, '{"pid":123,"sessionId":"not-there-yet"}')
     [void](. "$PSScriptRoot\obs-live.ps1" -Once -Follow 'not-there-yet' -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini")
-    [IO.File]::WriteAllText($state, '{"pid":123,"sessionId":"s1"}')
+    [IO.File]::WriteAllText($state, ('{"pid":123,"sessionId":"s1","startedAt":1,"sessionSince":' + [DateTimeOffset]::UtcNow.AddMinutes(-125).ToUnixTimeMilliseconds() + '}'))
     Update-Follow
     if ($script:mainFile.BaseName -ne 's1' -or -not $script:workers.Count) { throw 'did not follow /resume' }
+    Update-Frame 170 40 0
+    if ($script:canvas.Plain(39) -notmatch 'open 2h 05m  worked \dm') { throw "wrong open time: $($script:canvas.Plain(39))" }
     'ok'
 } finally { if (-not $KeepIn -and (Test-Path $root)) { Remove-Item -Recurse -Force $root } }
