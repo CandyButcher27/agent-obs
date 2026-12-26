@@ -51,12 +51,13 @@ try {
     if ($KeepIn) { return }
 
     $frame = (& "$PSScriptRoot\obs-live.ps1" -Once -Linger 9999 -ClaudeRoot "$root\claude" -CodexRoot "$root\codex" -GeminiRoot "$root\gemini" -Width 170 -Height 60) -join "`n"
-    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M', 'worked \dm   \+1 -1',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s', 'claude \$0\.30 \| codex \$0\.00 \| gemini \$0\.00') {
+    foreach ($want in 'port the shop', 'demo-shop +\d+:\d\d [AP]M', 'worked \dm   \+1 -1',         'Edit\(bill\.rs\)', '- old line', '\+ new line', 'queue broke', 'read_file\(diff\.md\)', 'file does not exist', '5 working', '10 agents', '15 messages', 'out of quota', 'stopped without an answer', '1\.5k +1 calls', '\+1 -1', '0m 30s') {
         if ($frame -notmatch $want) { throw "missing: $want`n$frame" }
     }
     if ($frame -match '[+-] (same|end)') { throw 'shows an unchanged line as a change' }
     foreach ($n in 2, 4, 5, 6, 7) { if ($frame -notmatch "$([char]0x2731) claude-$n ") { throw "working agent claude-$n has no box`n$frame" } }
     if ($frame -match '\dh \d\dm +.{0,4}1\.5k') { throw "counts time from before an agent began`n$frame" }
+    if ($frame -match 'API prices') { throw 'shows the cost of the session' }
     if ($frame -match 'other-session') { throw 'shows a run of another session' }
     $seconds = New-Object 'Collections.Generic.SortedSet[long]'
     foreach ($m in 32, 0, 5, 30) { [void]$seconds.Add($m) }

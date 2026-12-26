@@ -235,7 +235,7 @@ function Read-ClaudeLines($log, $worker) {
         }
         $log.Idle = $row['message']['stop_reason'] -eq 'end_turn'
         $use = $row['message']['usage']
-        if ($use -and $log.LastReply -ne $row['message']['id']) { $log.LastReply = $row['message']['id']; $log.Tokens += $use['output_tokens']; $log.Cost += Get-ReplyCost $row['message']['model'] $use }
+        if ($use -and $log.LastReply -ne $row['message']['id']) { $log.LastReply = $row['message']['id']; $log.Tokens += $use['output_tokens'] }
         foreach ($b in $content) {
             if ($b['type'] -eq 'text' -and $b['text'].Trim()) { Add-Log $log 'say' (Format-Text $b['text']) }
             if ($b['type'] -ne 'tool_use') { continue }
@@ -266,7 +266,7 @@ function Read-CodexLines($log, $worker) {
         $p = $row['payload']
         $time = ConvertTo-Time $row['timestamp']
         $log.Last = $time
-        if ($row['type'] -eq 'turn_context') { $worker.Model = $p['model']; $worker.Role = "$($p['model']) $($p['effort'])"; continue }
+        if ($row['type'] -eq 'turn_context') { $worker.Role = "$($p['model']) $($p['effort'])"; continue }
         switch ($p['type']) {
             'task_started' { $worker.State = 'running'; $worker.Asked = $time; $worker.Reported = $false }
             'task_complete' {
@@ -274,10 +274,7 @@ function Read-CodexLines($log, $worker) {
                 Send-Pulse $worker $false
             }
             'token_count' {
-                if ($p['info']) {
-                    $t = $p['info']['total_token_usage']; $log.Tokens = $t['output_tokens']
-                    $log.Cost = Get-Cost $worker.Model ($t['input_tokens'] - $t['cached_input_tokens']) $t['output_tokens'] $t['cached_input_tokens'] 0 0 $false
-                }
+                if ($p['info']) { $log.Tokens = $p['info']['total_token_usage']['output_tokens'] }
             }
             'turn_aborted' { $worker.State = 'failed' }
             'item_completed' {
@@ -308,7 +305,7 @@ function Read-GeminiLines($log, $worker) {
         if (-not $row['created_at']) { continue }
         $time = ConvertTo-Time $row['created_at']
         $log.Last = $time
-        if ($row['model']) { $worker.Role = $row['model']; $log.Tokens += $row['output_tokens']; $log.Cost += Get-Cost $row['model'] $row['input_tokens'] $row['output_tokens'] $row['cache_read_tokens'] 0 0 $false }
+        if ($row['model']) { $worker.Role = $row['model']; $log.Tokens += $row['output_tokens'] }
         if ($row['type'] -eq 'USER_INPUT') {
             $worker.State = 'running'; $worker.Asked = $time; $worker.Reported = $false
             if (-not $worker.Task) { $worker.Task = Format-Text ($row['content'] -replace '</?USER_REQUEST>' -replace '^\s*/plan\b') }
@@ -331,7 +328,7 @@ function Read-GeminiLines($log, $worker) {
 }
 
 function New-Reader($path) { @{ Path = $path; Pos = [long]0; Calls = @{}; Last = $null; Doing = ''; Idle = $false
-    Lines = New-Object Collections.ArrayList; CallCount = 0; Tokens = 0; Cost = 0; Added = 0; Removed = 0; LastReply = '' } }
+    Lines = New-Object Collections.ArrayList; CallCount = 0; Tokens = 0; Added = 0; Removed = 0; LastReply = '' } }
 
 function Find-Session {
     if ($Follow -and -not $script:mainFile) { return Get-ChildItem -Path "$ClaudeRoot\*\$Follow.jsonl" -File }
@@ -375,7 +372,7 @@ function Find-NewWorkers {
     foreach ($f in $new) {
         $script:counts[$f.Kind]++
         $w = @{ Name = "$($f.Kind)-$($script:counts[$f.Kind])"; Kind = $f.Kind; Id = $f.File.BaseName -replace '^agent-', ''
-            Role = $f.Kind; Task = ''; State = 'running'; Start = $f.Start; Asked = $f.Start; Model = ''; Pulse = $null; ToolUseId = $null
+            Role = $f.Kind; Task = ''; State = 'running'; Start = $f.Start; Asked = $f.Start; Pulse = $null; ToolUseId = $null
             MetaPath = $f.File.FullName -replace '\.jsonl$', '.meta.json'; Log = New-Reader $f.File.FullName
             Reported = $false; Resumed = $false; Announced = $false }
         $script:workers[$f.File.FullName] = $w
@@ -654,14 +651,6 @@ function Update-Frame($width, $height, $tick) {
     $logs = @($script:main) + @($script:workers.Values | ForEach-Object { $_.Log })
     $sum = @{}; foreach ($k in 'CallCount', 'Added', 'Removed') { $sum[$k] = ($logs | ForEach-Object { $_[$k] } | Measure-Object -Sum).Sum }
     $status = " $($G.Dot) $running working   $($sum.CallCount) calls   $($script:sent) messages"
-    if ($width -ge 100) {
-        $cost = foreach ($kind in 'claude', 'codex', 'gemini') {
-            $own = @($script:workers.Values | Where-Object { $_.Kind -eq $kind } | ForEach-Object { $_.Log.Cost })
-            if ($kind -eq 'claude') { $own += $script:main.Cost }
-            if ($own.Count) { "$kind `$$(($own | Measure-Object -Sum).Sum.ToString('0.00', [cultureinfo]::InvariantCulture))" }
-        }
-        $status += "   this session at API prices: $($cost -join ' | ')"
-    }
     $hidden = @(Get-Visible).Count - $agents.Count
     if ($hidden -gt 0) { $status += "   $hidden more agents, not shown" }
     $plus = "+$($sum.Added)"; $minus = "-$($sum.Removed)"
@@ -671,10 +660,8 @@ function Update-Frame($width, $height, $tick) {
         $timers += "worked $(Format-Minutes $script:worked)"
     }
     $timersAt = $width - 15 - $minus.Length - $plus.Length - $timers.Length
-    if ($status.Length + 2 -gt $timersAt) { $status = $status.Replace('this session at API prices: ', '') }
     Set-Text 0 ($height - 1) $status $White $width
     if ($status.Length + 2 -le $timersAt) { Set-Text $timersAt ($height - 1) $timers $Grey $timers.Length }
-    foreach ($kind in $Bright.Keys) { $at = $status.IndexOf(" $kind `$"); if ($at -ge 0) { Set-Text ($at + 1) ($height - 1) $kind $Bright[$kind] ($width - $at - 1) } }
     Set-Text ($width - 12 - $minus.Length - $plus.Length) ($height - 1) $plus $Green $plus.Length
     Set-Text ($width - 11 - $minus.Length) ($height - 1) $minus $Red $minus.Length
     Set-Text ($width - 7) ($height - 1) 'q quits' $Dim 7
