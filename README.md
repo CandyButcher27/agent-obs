@@ -121,6 +121,8 @@ Press `q` in the live view to close it. Click a pane, or press Alt and an arrow 
 | `⠋` `✓` `✗` `○` | working, done, failed, silent for more than 10 minutes |
 | `↓ 7.2k` | output tokens |
 | Green and red lines | code added and removed |
+| `open 1h 20m` | time since this Claude window opened the session. `/clear` and `/resume` start it again. |
+| `worked 45m` | active time over the whole session, also from earlier days. A silence of more than 10 minutes is a break. |
 | `+71 -10` | lines that agents added and removed in this session |
 | Moving dot | a message between the orchestrator and an agent |
 
