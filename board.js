@@ -1,0 +1,365 @@
+// obs board: a local web page that sorts agent work into columns. Reads the logs, changes none of them.
+// node board.js [--port 4777] [--no-open]
+'use strict';
+const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
+const { execFile, spawn } = require('child_process');
+
+const DAY = 864e5, COLUMNS = ['planned', 'working', 'needs', 'review', 'done'];
+const clean = (s, max = 160) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s; };
+const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+const mtime = file => { try { return fs.statSync(file).mtimeMs; } catch { return 0; } };
+const inside = (folder, parent) => { const r = path.relative(parent, folder); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+
+// Calls onLine for each complete line after log.pos. A half-written last line stays for the next read.
+function readNew(log, onLine) {
+  let fd;
+  try { fd = fs.openSync(log.file, 'r'); } catch { return; }
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (size < log.pos) log.pos = 0;
+    let rest = Buffer.alloc(0);
+    while (log.pos + rest.length < size) {
+      const chunk = Buffer.allocUnsafe(Math.min(8 << 20, size - log.pos - rest.length));
+      const n = fs.readSync(fd, chunk, 0, chunk.length, log.pos + rest.length);
+      if (!n) break;
+      const data = rest.length ? Buffer.concat([rest, chunk.subarray(0, n)]) : chunk.subarray(0, n);
+      let from = 0, end;
+      while ((end = data.indexOf(10, from)) >= 0) { onLine(data.subarray(from, end)); from = end + 1; }
+      log.pos += from;
+      rest = data.subarray(from);
+    }
+  } finally { fs.closeSync(fd); }
+}
+
+const WANTED = new Set(['ai-title', 'custom-title', 'pr-link']);
+const ASKS = { AskUserQuestion: 'Asks you a question', ExitPlanMode: 'Its plan waits for your yes' };
+const textOf = content => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
+
+function readClaudeLine(s, line) {
+  const head = line.subarray(0, 48).toString('latin1'), type = /^\{"type":"([^"]+)"/.exec(head);
+  if (type && !WANTED.has(type[1]) && type[1] !== 'user' && type[1] !== 'assistant') return;
+  let row;
+  try { row = JSON.parse(line.toString('utf8')); } catch { return; }
+  if (row.type === 'ai-title') { s.title = row.aiTitle; return; }
+  if (row.type === 'custom-title') { s.title = row.customTitle; return; }
+  if (row.type === 'pr-link') { if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(row.prUrl)) s.prs.add(row.prUrl); return; }
+  if ((row.type !== 'user' && row.type !== 'assistant') || row.isSidechain || !row.message) return;
+  const time = Date.parse(row.timestamp) || 0;
+  s.cwd = row.cwd || s.cwd;
+  s.branch = row.gitBranch || s.branch;
+  s.automated ||= row.entrypoint === 'sdk-cli' || !!row.entrypointInherited;
+  const content = row.message.content;
+
+  if (row.type === 'user') {
+    const results = Array.isArray(content) ? content.filter(b => b.type === 'tool_result') : [];
+    if (results.length) { for (const b of results) s.asks.delete(b.tool_use_id); s.at = time; s.open = true; return; }
+    const text = textOf(content).trim();
+    if (text.startsWith('[Request interrupted')) { s.at = time; s.open = false; s.asks.clear(); s.end = 'You stopped it'; return; }
+    // Skill texts and the output of slash commands are not prompts.
+    if ((row.isMeta && !row.promptSource) || /^<(command-|local-command|bash-)/.test(text)) return;
+    s.at = time; s.open = true; s.end = ''; s.said = ''; s.asks.clear();
+    if (!s.prompt && !text.startsWith('<task-notification>')) {
+      // A thread of a Claude project wraps the person's words in a message tag.
+      const wrapped = /<message trigger="true"[^>]*>([\s\S]*?)<\/message>/.exec(text);
+      s.prompt = clean(wrapped ? wrapped[1] : text, 400);
+    }
+    return;
+  }
+
+  s.at = time;
+  if (row.isApiErrorMessage) { s.open = false; s.end = 'Failed: ' + clean(textOf(content), 120); return; }
+  s.end = '';
+  s.open = row.message.stop_reason !== 'end_turn' && row.message.stop_reason !== 'stop_sequence';
+  const text = textOf(content).trim();
+  if (text) { s.last = text; if (!s.posted) s.said = text; }
+  for (const b of Array.isArray(content) ? content : []) {
+    if (b.type !== 'tool_use') continue;
+    const input = b.input || {};
+    if (ASKS[b.name]) s.asks.set(b.id, ASKS[b.name]);
+    else if (/__update_progress_checklist$/.test(b.name)) s.checklist = readChecklist(input.text);
+    // In a thread of a Claude project the person sees only posted messages.
+    else if (/__post_message$/.test(b.name)) { s.posted = true; s.said = s.last = String(input.text || ''); }
+    else if (/^(Bash|PowerShell)$/.test(b.name) && /\bcodex\b|agents\.sh/.test(input.command)) s.codexCalls.push(time);
+  }
+}
+
+function readChecklist(text) {
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const steps = lines.filter(l => /^[✓✱○]/.test(l)).map(l => ({ state: { '✓': 'done', '✱': 'working', '○': 'todo' }[l[0]], text: clean(l.slice(1), 200) }));
+  return { title: /^[✓✱○]/.test(lines[0] || '✓') ? '' : clean(lines[0]), steps };
+}
+
+function readCodexLine(c, line) {
+  const text = line.toString('utf8');
+  if (!/"type":"(session_meta|task_started|task_complete|turn_aborted|message)"/.test(text.slice(0, 400))) return;
+  let row;
+  try { row = JSON.parse(text); } catch { return; }
+  const p = row.payload || {}, time = Date.parse(row.timestamp) || 0;
+  if (row.type === 'session_meta') { c.id = p.id; c.cwd = p.cwd; c.start = Date.parse(p.timestamp) || time; c.exec = p.originator === 'codex_exec'; c.branch = p.git && p.git.branch; }
+  else if (p.type === 'task_started') c.state = 'working';
+  else if (p.type === 'task_complete') { c.state = 'done'; c.last = p.last_agent_message || c.last; }
+  else if (p.type === 'turn_aborted') c.state = 'stopped';
+  else if (p.type === 'message' && p.role === 'user') {
+    const said = (p.content || []).map(x => x.text || '').join('\n').trim();
+    if (!c.prompt && said && !/^(<|# AGENTS\.md)/.test(said)) c.prompt = clean(said, 400);
+  } else if (p.type === 'message' && p.role === 'assistant') c.last = (p.content || []).map(x => x.text || '').join('\n') || c.last;
+  c.at = time || c.at;
+}
+
+// The planned work of a project: "Next" and "Open threads" in the mimi/STATE.md that its agents keep.
+function readPlan(file) {
+  const next = [], threads = [];
+  let into = null;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (/^#/.test(line)) { into = /^## Next/i.test(line) ? next : /^## Open threads/i.test(line) ? threads : null; continue; }
+    const item = into && /^(?:\d+\.|[-*])\s+(.+)/.exec(line);
+    if (item) into.push(item[1]);
+    else if (into && into.length && /^\s+\S/.test(line)) into[into.length - 1] += ' ' + line.trim();
+  }
+  const tidy = items => items.map(t => clean(t.replace(/[`*]/g, ''), 400)).filter(t => !/^(none|nothing)\b.{0,20}$/i.test(t));
+  return { next: tidy(next), threads: tidy(threads) };
+}
+
+const asksSomething = text => { const parts = String(text).trim().split(/\n\s*\n/); return /\?(\W|$)/.test((parts.pop() || '').replace(/https?:\S+/g, '')); };
+
+class Board {
+  constructor({ home = os.homedir(), stateFile, temp = os.tmpdir(), github = askGitHub, now = Date.now } = {}) {
+    Object.assign(this, { home, temp, github, now, stateFile });
+    this.claude = path.join(home, '.claude'); this.codex = path.join(home, '.codex', 'sessions');
+    this.logs = new Map(); this.codexLogs = new Map(); this.cwds = new Map(); this.prs = new Map(); this.prsAt = 0;
+    this.saved = { moves: {}, ticks: {}, ...readJson(stateFile) };
+  }
+
+  save(change) {
+    change(this.saved);
+    fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+    fs.writeFileSync(this.stateFile + '.tmp', JSON.stringify(this.saved));
+    fs.renameSync(this.stateFile + '.tmp', this.stateFile);
+  }
+
+  move(id, column) {
+    if (typeof id !== 'string' || !id || id.length > 400 || (column !== null && !COLUMNS.includes(column))) throw new Error('bad move');
+    this.save(s => { if (column) s.moves[id] = { column, at: this.now() }; else delete s.moves[id]; });
+  }
+
+  tick(key, on) {
+    if (typeof key !== 'string' || !key || key.length > 800) throw new Error('bad tick');
+    this.save(s => { if (on) s.ticks[key] = this.now(); else delete s.ticks[key]; });
+  }
+
+  async scan(days) {
+    const since = this.now() - days * DAY, projects = path.join(this.claude, 'projects');
+    for (const d of list(projects)) {
+      if (!d.isDirectory()) continue;
+      for (const f of list(path.join(projects, d.name))) {
+        if (!f.name.endsWith('.jsonl')) continue;
+        const file = path.join(projects, d.name, f.name), changed = mtime(file);
+        if (changed < since) continue;
+        let s = this.logs.get(file);
+        if (!s) this.logs.set(file, s = { file, id: f.name.slice(0, -6), pos: 0, at: 0, prs: new Set(), asks: new Map(), codexCalls: [], checklist: null, said: '', last: '' });
+        if (s.changed === changed) continue;
+        s.changed = changed;
+        readNew(s, line => readClaudeLine(s, line));
+        await new Promise(setImmediate);  // keep answering the page during the first read
+      }
+    }
+    const walk = (dir, depth) => list(dir).flatMap(e => e.isDirectory() && depth ? walk(path.join(dir, e.name), depth - 1) : e.name.endsWith('.jsonl') ? [path.join(dir, e.name)] : []);
+    for (const file of walk(this.codex, 3)) {
+      const changed = mtime(file);
+      if (changed < since) continue;
+      let c = this.codexLogs.get(file);
+      if (!c) this.codexLogs.set(file, c = { file, pos: 0, at: 0, state: 'working' });
+      if (c.changed === changed) continue;
+      c.changed = changed;
+      readNew(c, line => readCodexLine(c, line));
+      await new Promise(setImmediate);
+    }
+  }
+
+  // Running Claude processes by session id.
+  running() {
+    const found = new Map(), dir = path.join(this.claude, 'sessions');
+    for (const f of list(dir)) {
+      const p = f.name.endsWith('.json') && readJson(path.join(dir, f.name));
+      if (!p || !p.sessionId) continue;
+      try { process.kill(p.pid, 0); } catch (e) { if (e.code !== 'EPERM') continue; }
+      found.set(p.sessionId, p);
+    }
+    return found;
+  }
+
+  agentsOf(s, live) {
+    const dir = path.join(s.file.slice(0, -6), 'subagents');
+    return list(dir).filter(f => f.name.endsWith('.meta.json')).flatMap(f => {
+      const file = path.join(dir, f.name), meta = readJson(file);
+      if (!meta) return [];
+      const at = mtime(file.replace('.meta.json', '.jsonl')) || mtime(file);
+      return [{ kind: 'claude', title: clean(meta.description || meta.agentType), model: meta.model || '', at,
+        state: meta.finished ? 'done' : live && this.now() - at < 10 * 60e3 ? 'working' : 'stopped' }];
+    });
+  }
+
+  stateOf(s, proc, prs) {
+    const ask = [...s.asks.values()].pop();
+    if (ask) return ['needs', ask];
+    const status = proc && proc.status;
+    if (status === 'busy' || status === 'shell') return ['working', ''];
+    if (status && status !== 'idle') return ['needs', 'Waits for you'];
+    if (s.end) return ['needs', s.end];
+    if (s.open && !proc) return this.now() - s.changed < 2 * 60e3 ? ['working', ''] : ['needs', 'Broke off in the middle'];
+    if (asksSomething(s.said)) return ['needs', 'Asks you something'];
+    if (prs.some(p => p.state === 'OPEN')) return ['review', 'Pull request is open'];
+    return ['done', ''];
+  }
+
+  plans() {
+    const projects = path.join(this.claude, 'projects'), files = new Set();
+    for (const s of this.logs.values()) if (s.cwd) this.cwds.set(path.basename(path.dirname(s.file)), s.cwd);
+    for (const d of list(projects)) {
+      if (!d.isDirectory()) continue;
+      if (!this.cwds.has(d.name)) {
+        let cwd = null;
+        for (const f of list(path.join(projects, d.name)).filter(f => f.name.endsWith('.jsonl')).slice(0, 3)) {
+          const fd = fs.openSync(path.join(projects, d.name, f.name), 'r'), head = Buffer.alloc(256 << 10);
+          try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+          const m = /"cwd":("(?:[^"\\]|\\.)*")/.exec(head.toString('utf8'));
+          if (m) { cwd = JSON.parse(m[1]); break; }
+        }
+        this.cwds.set(d.name, cwd);
+      }
+      // A session may start in a subfolder, so look upwards too, but never at or above the user folder.
+      for (let dir = this.cwds.get(d.name); dir && inside(dir, this.home) && dir !== this.home; dir = path.dirname(dir)) {
+        const file = path.join(dir, 'mimi', 'STATE.md');
+        if (!inside(dir, this.temp) && fs.existsSync(file)) files.add(fs.realpathSync.native(file));
+      }
+    }
+    return [...files].flatMap(file => {
+      const { next, threads } = readPlan(file), folder = path.dirname(path.dirname(file));
+      if (!next.length && !threads.length) return [];
+      const items = (from, group) => from.map(text => { const key = folder + '|' + text; return { key, group, text, done: !!this.saved.ticks[key] }; });
+      return [{ id: 'plan:' + folder, kind: 'plan', title: path.basename(folder), project: path.basename(folder), folder, at: mtime(file), column: 'planned', why: '',
+        items: [...items(next, 'Next'), ...items(threads, 'Open threads')] }];
+    });
+  }
+
+  async read(days = 7) {
+    await this.scan(days);
+    const since = this.now() - days * DAY, running = this.running(), cards = [];
+    const sessions = [...this.logs.values()].filter(s => s.changed >= since && (s.prompt || s.title));
+    const wanted = new Set(sessions.filter(s => !s.automated).flatMap(s => [...s.prs]));
+    this.refreshPrs(wanted);
+    let automated = 0;
+    for (const s of sessions) {
+      const proc = running.get(s.id), folder = s.cwd || '';
+      const prs = [...s.prs].map(url => ({ url, name: url.split('/').slice(4, 5) + '#' + url.split('/').pop(), ...this.prs.get(url) }));
+      const [column, why] = this.stateOf(s, proc, prs), hidden = s.automated || (folder && inside(folder, this.temp));
+      if (hidden) automated++;
+      const named = proc && proc.name && proc.nameSource !== 'derived' ? proc.name : '';
+      cards.push({ id: s.id, kind: 'claude', title: clean(named || s.title || (s.checklist && s.checklist.title) || s.prompt, 120), project: path.basename(folder), folder,
+        branch: s.branch === 'HEAD' ? '' : s.branch || '', at: s.at || s.changed, column, why, live: !!proc, automated: !!hidden, prompt: s.prompt || '', last: String(s.last).trim().slice(0, 4000),
+        steps: s.checklist ? s.checklist.steps : [], prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls });
+    }
+    for (const c of this.codexLogs.values()) {
+      if (c.changed < since || !c.id) continue;
+      const state = c.state === 'working' && this.now() - c.changed > 10 * 60e3 ? 'stopped' : c.state;
+      // Codex does not name the Claude session that started it: take the latest shell call that names codex, at most 2 minutes earlier.
+      let owner = null, best = c.start - 120e3;
+      if (c.exec) for (const card of cards) for (const t of card.calls || []) if (t <= c.start + 1000 && t >= best) { best = t; owner = card; }
+      if (owner) { owner.agents.push({ kind: 'codex', title: clean(c.prompt || 'Codex run'), model: '', at: c.at, state }); continue; }
+      if (c.exec) automated++;
+      const ask = state === 'done' && !c.exec && asksSomething(c.last || '');
+      cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: path.basename(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
+        column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask ? 'Asks you something' : '',
+        live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], prs: [], agents: [] });
+    }
+    cards.push(...this.plans());
+    for (const card of cards) {
+      delete card.calls;
+      if (card.agents) card.agents.sort((a, b) => b.at - a.at);
+      // A card stays where the user put it until its session or its plan changes.
+      const move = this.saved.moves[card.id];
+      if (move && move.at >= card.at) { card.column = move.column; card.moved = true; }
+    }
+    cards.sort((a, b) => b.at - a.at);
+    return { days, automated, github: this.githubState || '', cards };
+  }
+
+  refreshPrs(urls) {
+    const due = [...urls].filter(u => { const p = this.prs.get(u); return !p || p.state === 'OPEN' || !p.state; });
+    const isNew = due.some(u => !this.prs.has(u));
+    if (this.asking || !due.length || (!isNew && this.now() - this.prsAt < 5 * 60e3)) return;
+    this.asking = true; this.prsAt = this.now();
+    for (const u of due) if (!this.prs.has(u)) this.prs.set(u, {});
+    this.github(due).then(found => { this.githubState = ''; for (const [u, p] of found) this.prs.set(u, p); },
+      () => { this.githubState = 'GitHub did not answer, so In review may be incomplete. Check `gh auth status`.'; })
+      .finally(() => { this.asking = false; });
+  }
+}
+
+// State of many pull requests in one call, through the gh command the user is already signed in to.
+function askGitHub(urls) {
+  const parts = urls.slice(0, 100).map((u, i) => { const [, , , owner, name, , n] = u.split('/'); return `p${i}: repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${n}) { state isDraft title } }`; });
+  return new Promise((resolve, reject) => execFile('gh', ['api', 'graphql', '-f', `query={ ${parts.join(' ')} }`], { timeout: 20e3, windowsHide: true }, (error, out) => {
+    // One deleted repository makes gh exit with 1, while the rest of the answer is fine.
+    let data = null;
+    try { data = JSON.parse(out).data; } catch { }
+    if (!data) return reject(error || new Error('no data'));
+    resolve(urls.slice(0, 100).flatMap((u, i) => { const p = data[`p${i}`] && data[`p${i}`].pullRequest; return p ? [[u, { state: p.state, draft: p.isDraft, title: p.title }]] : [[u, { state: 'UNKNOWN' }]]; }));
+  }));
+}
+
+function serve(board, port) {
+  let last = Date.now(), reading = null;
+  const names = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const server = http.createServer(async (req, res) => {
+    const send = (code, body, type = 'application/json') => {
+      res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" });
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    };
+    try {
+      // The page shows prompts, so other websites must not reach it through a name that points to this computer.
+      if (!names.has(req.headers.host)) return send(403, { error: 'wrong host' });
+      last = Date.now();
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      if (req.method === 'GET' && url.pathname === '/') return send(200, fs.readFileSync(path.join(__dirname, 'board.html'), 'utf8'), 'text/html');
+      if (req.method === 'GET' && url.pathname === '/api/ping') return send(200, { app: 'obs-board' });
+      if (req.method === 'GET' && url.pathname === '/api/board') {
+        const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
+        while (reading) await reading.catch(() => { });
+        reading = board.read(days);
+        try { return send(200, await reading); } finally { reading = null; }
+      }
+      if (req.method === 'POST' && (url.pathname === '/api/move' || url.pathname === '/api/tick')) {
+        if (!names.has(String(req.headers.origin).replace('http://', '')) || !/^application\/json/.test(req.headers['content-type'])) return send(403, { error: 'wrong origin' });
+        let body = '';
+        for await (const part of req) { body += part; if (body.length > 1e4) return send(413, { error: 'too large' }); }
+        try { const b = JSON.parse(body); if (url.pathname === '/api/move') board.move(b.id, b.column); else board.tick(b.key, b.done); } catch (e) { return send(400, { error: e.message }); }
+        return send(200, { ok: true });
+      }
+      send(404, { error: 'not found' });
+    } catch (e) { if (!res.headersSent) send(500, { error: e.message }); }
+  });
+  // Ends by itself when no page has asked for 10 minutes. A page in the background still asks once a minute.
+  setInterval(() => { if (Date.now() - last > 10 * 60e3) process.exit(0); }, 60e3).unref();
+  return new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => resolve(server)); });
+}
+
+async function main(args) {
+  const at = args.indexOf('--port'), port = at >= 0 ? Number(args[at + 1]) : 4777, address = `http://127.0.0.1:${port}`;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port needs a number from 1 to 65535');
+  const open = () => { if (!args.includes('--no-open')) spawn('cmd', ['/c', 'start', '', address], { windowsHide: true, detached: true, stdio: 'ignore' }).unref(); };
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share');
+  try { await serve(new Board({ stateFile: path.join(local, 'obs', 'board.json') }), port); } catch (e) {
+    if (e.code !== 'EADDRINUSE') throw e;
+    const other = await fetch(address + '/api/ping').then(r => r.json()).catch(() => ({}));
+    if (other.app !== 'obs-board') throw new Error(`Port ${port} is used by another program. Try: obs board --port ${port + 1}`);
+  }
+  console.log(address);
+  open();
+}
+
+if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exit(1); });
+module.exports = { Board, serve, asksSomething, readPlan };
