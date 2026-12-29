@@ -2,7 +2,7 @@
 // Reading the logs takes seconds the first time, so a background run (--refresh) does it and this only prints the result.
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawn, execFile } = require('child_process');
-const saveLimits = require('./save-limits.js');
+const saveLimits = require('./save-limits.js'), { priceOf, claudeCost, codexCost } = require('./costs.js');
 
 const home = os.homedir();
 const cache = path.join(process.env.LOCALAPPDATA || path.join(home, '.cache'), 'obs');
@@ -12,18 +12,6 @@ const age = file => { try { return (Date.now() - fs.statSync(file).mtimeMs) / 10
 const replace = (file, text) => { fs.writeFileSync(`${file}.${process.pid}`, text); fs.renameSync(`${file}.${process.pid}`, file); };
 
 // ---------- today's cost, in the background ----------
-const prices = readJson(path.join(__dirname, 'prices.json'));
-const priceOf = model => prices[String(model).replace(/-\d{8}$/, '').replace(/^(gemini-.+)-(low|medium|high|xhigh)$/, '$1')];
-
-function claudeCost(model, u) {
-  const p = priceOf(model);
-  if (!p) return 0;
-  const n = k => u[k] || 0, hour = u.cache_creation?.ephemeral_1h_input_tokens || 0, write = n('cache_creation_input_tokens') - hour;
-  const all = n('input_tokens') + n('cache_read_input_tokens') + write + hour;
-  const k = u.speed === 'fast' ? 2 : model.startsWith('claude-haiku-5-5') && all > 100000 ? 5 : 1;
-  return k * (n('input_tokens') * p[0] + n('output_tokens') * p[1] + n('cache_read_input_tokens') * p[2] + write * p[0] * 1.25 + hour * p[0] * 2) / 1e6;
-}
-
 const readers = {
   claude(line, s, since) {
     if (!line.includes('"type":"assistant"')) return;
@@ -31,7 +19,7 @@ const readers = {
     if (row.type !== 'assistant' || !m?.usage || m.id === s.last || Date.parse(row.timestamp) < since) return;
     s.last = m.id; s.cost += claudeCost(m.model, m.usage);
   },
-  // Codex logs a running total, with cached tokens inside the input.
+  // Codex logs a running total.
   codex(line, s, since) {
     if (line.includes('"type":"turn_context"')) { s.model = JSON.parse(line).payload.model; return; }
     if (!line.includes('"type":"token_count"')) return;
@@ -39,8 +27,7 @@ const readers = {
     if (!t) return;
     const total = [t.input_tokens, t.cached_input_tokens, t.output_tokens];
     if (Date.parse(row.timestamp) < since) { s.base = total; return; }
-    const p = priceOf(s.model), [i, c, o] = total.map((v, k) => v - (s.base?.[k] || 0));
-    if (p) s.cost = ((i - c) * p[0] + c * p[2] + o * p[1]) / 1e6;
+    s.cost = codexCost(s.model, ...total.map((v, k) => v - (s.base?.[k] || 0)));
   },
   gemini(line, s, since) {
     if (!line.includes('"output_tokens"')) return;
