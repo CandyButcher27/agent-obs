@@ -34,6 +34,10 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, m
 .strips, .said, dialog { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .strips { list-style: none; margin: 0; padding: 2px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
 .empty { color: var(--soft); }
+#projects { list-style: none; margin: 0; padding: 8px 24px 24px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; align-content: start; flex: 1; }
+#projects .strip { height: 100%; cursor: pointer; }
+#projects .title { font-size: 16px; }
+.waits { color: var(--paper) !important; }
 .strip { display: block; background: var(--rack); border: 0; border-radius: 6px; cursor: grab; text-align: left; width: 100%; padding: 11px 13px 12px; }
 .strip:hover { background: var(--strip); }
 .strip .title, .strip .now { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.35; }
@@ -67,9 +71,6 @@ dialog::backdrop { background: rgb(10 11 7 / .6); }
 .rows { list-style: none; margin: 0; padding: 0; }
 .rows li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .rows li > :first-child { flex: none; width: 74px; color: var(--soft); }
-.rows label { display: flex; gap: 10px; cursor: pointer; width: 100% !important; color: var(--text) !important; }
-.rows input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; accent-color: var(--paper); }
-.rows .ticked { text-decoration: line-through; color: var(--soft); }
 .place { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
 @media (max-width: 700px) {
   main { display: block; overflow: auto; }
@@ -82,14 +83,15 @@ dialog::backdrop { background: rgb(10 11 7 / .6); }
 </head>
 <body>
 <header>
-  <h1>obs board</h1>
+  <h1 id="name">obs board</h1>
   <div id="summary" role="status">Reading the logs. The first time takes a few seconds.</div>
-  <input type="search" id="search" placeholder="Search" aria-label="Search the cards">
+  <input type="search" id="search" placeholder="Search" aria-label="Search">
   <select id="project" aria-label="Project"><option value="">All projects</option></select>
   <select id="days" aria-label="Period"><option value="1">Last day</option><option value="2">Last 2 days</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
 </header>
 <div id="notice" role="alert" hidden></div>
-<main id="board"></main>
+<ul id="projects" hidden></ul>
+<main id="board" hidden></main>
 <dialog id="details" aria-labelledby="detailsTitle"></dialog>
 <script>
 'use strict';
@@ -97,7 +99,7 @@ const COLUMNS = [['planned', 'Planned', 'Nothing planned.'], ['working', 'Workin
   ['review', 'In review', 'No open pull request.'], ['done', 'Done', 'Nothing finished.']];
 const AUTO = '/automated';  // no folder name holds a slash
 const $ = id => document.getElementById(id), params = new URLSearchParams(location.search), shown = {};
-let data = null, drawn = '', dragging = null, openId = null, openCard = '', timer = 0, asked = 0;
+let data = null, drawn = '', dragging = null, openId = null, openCard = '', wanted = params.get('project') || '', timer = 0, asked = 0;
 
 // Text from the logs only ever becomes text nodes, never HTML.
 function el(tag, props = {}, ...children) {
@@ -124,12 +126,9 @@ function strip(card) {
   const meta = el('span', { className: 'meta' }), node = el('button', { className: 'strip' + (card.column === 'needs' ? ' lit' : ''), type: 'button', draggable: true, onclick: () => show(card.id) },
     el('span', { className: 'title', textContent: card.title }), meta);
   const when = el('span', { textContent: age(card.at), title: new Date(card.at).toLocaleString() });
-  if (card.kind === 'plan') {
-    const left = card.items.filter(i => !i.done);
-    meta.append(el('span', { textContent: `${left.length} to do` }), when);
-    if (left.length) node.append(el('span', { className: 'now', textContent: left[0].text }));
-  } else {
-    meta.append(el('span', { textContent: card.project }));
+  if (card.kind === 'plan') meta.append(el('span', { textContent: card.group }), when);
+  else {
+    meta.append(el('span', { textContent: $('project').value === AUTO ? card.project : card.kind === 'codex' ? 'Codex' : 'Claude' }));
     if (card.cost >= .5) meta.append(el('span', { textContent: '$' + Math.round(card.cost), title: 'At API prices, agents included' }));
     meta.append(when);
     const step = card.steps.find(s => s.state === 'working');
@@ -155,18 +154,46 @@ function progress(card, node) {
   }
 }
 
+// The start page: one card per project. Those without anything recent wait behind a button.
+function drawProjects() {
+  const query = $('search').value.trim().toLowerCase(), since = Date.now() - data.days * 864e5, cards = data.cards.filter(c => !c.automated);
+  const found = data.projects.filter(p => p.name.toLowerCase().includes(query)), recent = found.filter(p => query || shown.projects || p.at >= since);
+  const focus = document.activeElement?.dataset?.project;
+  $('projects').replaceChildren(...recent.map(p => {
+    const count = id => cards.filter(c => c.project === p.name && c.column === id).length;
+    const facts = [['needs', 'needs you', 'need you'], ['working', 'working'], ['review', 'in review'], ['planned', 'planned']].map(([id, one, many = one]) => [id, count(id), one, many]).filter(f => f[1]);
+    const node = el('button', { className: 'strip', type: 'button', onclick: () => go(p.name) }, el('span', { className: 'title', textContent: p.name }),
+      el('span', { className: 'meta' }, el('span', {}, ...(facts.length ? facts.flatMap(([id, n, one, many], i) => [i ? ', ' : '', el('span', { className: id === 'needs' ? 'waits' : '', textContent: `${n} ${n === 1 ? one : many}` })]) : ['Nothing open'])), el('span', { textContent: age(p.at) })));
+    node.dataset.project = p.name;
+    return el('li', {}, node);
+  }), found.length > recent.length ? el('li', {}, el('button', { className: 'more', type: 'button', textContent: `Show ${found.length - recent.length} older`, onclick: () => { shown.projects = true; draw(); } })) : '',
+    found.length ? '' : el('li', { className: 'empty', textContent: query ? 'No project with this name.' : 'No sessions of Claude Code or Codex yet.' }));
+  if (focus) document.querySelector(`[data-project="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+  return cards;
+}
+
 function draw() {
   if (!data || dragging) return;
+  const name = $('project').value;
+  $('projects').hidden = !!name; $('board').hidden = !name;
+  $('name').textContent = name === AUTO ? 'Automated runs' : name || 'obs board';
+  const cards = name ? drawBoard() : drawProjects(), count = id => cards.filter(c => c.column === id).length;
+  const summary = `${count('needs')} waiting for you, ${count('working')} working`;
+  if ($('summary').textContent !== summary) $('summary').textContent = summary;
+  document.title = (count('needs') ? `(${count('needs')}) ` : '') + $('name').textContent;
+}
+
+function drawBoard() {
   const query = $('search').value.trim().toLowerCase(), project = $('project').value, auto = project === AUTO;
-  const visible = data.cards.filter(c => (auto ? c.automated : !c.automated && (!project || c.project === project))
-    && (!query || [c.title, c.project, c.prompt, c.branch, ...(c.items || []).map(i => i.text)].join(' ').toLowerCase().includes(query)));
+  const visible = data.cards.filter(c => (auto ? c.automated : !c.automated && c.project === project)
+    && (!query || [c.title, c.project, c.prompt, c.branch].join(' ').toLowerCase().includes(query)));
   const focus = document.activeElement?.dataset?.id, scroll = {};
   document.querySelectorAll('.strips').forEach(s => { scroll[s.dataset.column] = s.scrollTop; });
   $('board').replaceChildren(...COLUMNS.map(([id, name, empty]) => {
     const cards = visible.filter(c => c.column === id), limit = shown[id] || (id === 'done' ? 8 : 25);
     const strips = el('ul', { className: 'strips' }, ...cards.slice(0, limit).map(c => el('li', {}, strip(c))));
     strips.dataset.column = id;
-    if (!cards.length) strips.append(el('li', { className: 'empty', textContent: query || project ? 'No match here.' : empty }));
+    if (!cards.length) strips.append(el('li', { className: 'empty', textContent: query ? 'No match here.' : empty }));
     if (cards.length > limit) strips.append(el('li', {}, el('button', { className: 'more strip-more', type: 'button', textContent: `Show ${cards.length - limit} more`, onclick: () => { shown[id] = 1e9; draw(); } })));
     const rack = el('section', { className: 'rack' }, el('h2', {}, name, el('span', { textContent: cards.length })), strips);
     rack.dataset.lit = id === 'needs' && cards.length ? 'yes' : 'no';
@@ -177,10 +204,7 @@ function draw() {
   }));
   document.querySelectorAll('.strips').forEach(s => { s.scrollTop = scroll[s.dataset.column] || 0; });
   if (focus) document.querySelector(`.strip[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
-  const count = id => visible.filter(c => c.column === id).length;
-  const summary = `${count('needs')} waiting for you, ${count('working')} working`;
-  if ($('summary').textContent !== summary) $('summary').textContent = summary;
-  document.title = count('needs') ? `(${count('needs')}) obs board` : 'obs board';
+  return visible;
 }
 
 function row(first, ...rest) { return el('li', {}, el('span', { textContent: first }), el('span', {}, ...rest)); }
@@ -192,18 +216,12 @@ function show(id) {
   const place = el('select', { onchange: e => move(id, e.target.value) }, ...COLUMNS.map(([v, t]) => el('option', { value: v, textContent: t, selected: v === card.column })));
   place.setAttribute('aria-label', 'Column');
   const parts = [el('div', { className: 'sheet-top' }, el('h2', { id: 'detailsTitle', textContent: card.title }), el('button', { type: 'button', textContent: 'Close', onclick: () => box.close() })),
-    el('p', { textContent: [card.kind === 'plan' ? 'Project' : card.kind === 'codex' ? 'Codex' : 'Claude', card.folder, card.branch].filter(Boolean).join(', ') }),
+    el('p', { textContent: [card.kind === 'plan' ? card.group : card.kind === 'codex' ? 'Codex' : 'Claude', card.folder, card.branch].filter(Boolean).join(', ') }),
     card.why ? el('p', { textContent: card.why }) : null,
     card.kind === 'plan' ? null : el('p', { textContent: `${money(card.cost)} at API prices, agents included${card.unpriced ? ', without a model that has no known price' : ''}. ${card.worked ? 'Worked ' + spent(card.worked) + '.' : ''}` }),
     el('div', { className: 'place' }, place, card.moved ? el('button', { type: 'button', textContent: 'Undo my move', onclick: () => move(id, null) }) : null)];
   if (card.kind === 'plan') {
-    for (const group of ['Tasks', 'Next', 'Open threads']) {
-      const items = card.items.filter(i => i.group === group);
-      if (!items.length) continue;
-      parts.push(el('h3', { textContent: group }), el('ul', { className: 'rows' }, ...items.map(i => i.fixed ? row(i.done ? 'Done' : 'To do', i.text) : el('li', {}, el('label', {},
-        el('input', { type: 'checkbox', checked: i.done, onchange: e => post('tick', { key: i.key, done: e.target.checked }) }), el('span', { className: i.done ? 'ticked' : '', textContent: i.text }))))));
-    }
-    parts.push(el('p', { className: 'empty', textContent: 'Tasks come from docs/tasks.md. Other ticks are kept on this board only, and the agents rewrite that list at the end of a session.' }));
+    parts.push(el('p', { className: 'empty', textContent: card.group === 'Task' ? 'From docs/tasks.md, where a line “Status: done” finishes it.' : 'From mimi/STATE.md. The agents rewrite that list at the end of a session.' }));
   } else {
     if (card.last) parts.push(el('h3', { textContent: 'Last message' }), el('div', { className: 'said', textContent: card.last, tabIndex: 0 }));
     if (card.tasks.length) parts.push(el('h3', { textContent: 'Tasks' }), el('ul', { className: 'rows' }, ...card.tasks.map(t => {
@@ -246,7 +264,8 @@ async function load() {
     data = JSON.parse(text);
     notice(data.github);
     const automated = data.cards.filter(c => c.automated).length;
-    const names = [...new Set(data.cards.filter(c => !c.automated && c.project).map(c => c.project))].sort((a, b) => a.localeCompare(b)), now = $('project').value || params.get('project') || '';
+    const names = data.projects.map(p => p.name).sort((a, b) => a.localeCompare(b)), now = $('project').value || wanted;
+    wanted = '';
     if (now && now !== AUTO && !names.includes(now)) names.push(now);
     if (names.join('|') + automated !== drawn) { drawn = names.join('|') + automated; $('project').replaceChildren(el('option', { value: '', textContent: 'All projects' }), ...names.map(n => el('option', { value: n, textContent: n })), el('option', { value: AUTO, textContent: `Automated runs (${automated})` })); $('project').value = now; }
     draw();
@@ -261,15 +280,18 @@ async function load() {
 
 $('days').value = ['1', '2', '7', '30'].includes(params.get('days')) ? params.get('days') : '2';
 $('search').value = params.get('q') || '';
-function remember() {
+function remember(newPage) {
   const p = new URLSearchParams();
   if ($('project').value) p.set('project', $('project').value);
   if ($('days').value !== '2') p.set('days', $('days').value);
   if ($('search').value) p.set('q', $('search').value);
-  history.replaceState(null, '', p.size ? '?' + p : location.pathname);
-  params.delete('project');
+  history[newPage ? 'pushState' : 'replaceState'](null, '', p.size ? '?' + p : location.pathname);
 }
-for (const id of ['project', 'search']) $(id).addEventListener('input', () => { remember(); draw(); });
+// Each project is a page of its own, so the back button works.
+function go(name) { $('project').value = name; $('search').value = ''; delete shown.done; remember(true); draw(); }
+$('project').addEventListener('change', e => go(e.target.value));
+$('search').addEventListener('input', () => { remember(); draw(); });
+addEventListener('popstate', () => { const p = new URLSearchParams(location.search); $('project').value = p.get('project') || ''; $('search').value = p.get('q') || ''; draw(); });
 $('days').addEventListener('input', () => { remember(); $('summary').textContent = 'Reading the logs…'; load(); });
 $('details').addEventListener('close', () => { openId = null; });
 $('details').addEventListener('click', e => { if (e.target === $('details')) $('details').close(); });

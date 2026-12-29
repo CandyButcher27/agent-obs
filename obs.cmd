@@ -1,7 +1,7 @@
 @echo off
 rem obs [folder]         Claude Code with the live view above it (in the user folder it lets you choose one)
 rem obs watch [options]  only the live view, for a session that runs elsewhere
-rem obs board            a web page with the work of all sessions in columns
+rem obs board            a web page with the work in this project in columns
 rem obs report [options] the numbers
 rem obs statusline       use the status line in Claude Code
 rem obs uninstall        take the look, the status line and the saved numbers away

@@ -1,5 +1,5 @@
 // obs board: a local web page that sorts agent work into columns. Reads the logs, changes none of them.
-// node board.js [--port 4777] [--no-open]   starts it in the background, or finds the one that runs, and opens the page
+// node board.js [--port 4777] [--no-open]   starts it in the background, or finds the one that runs, and opens the project of this folder
 // node board.js --serve [--port 4777]       runs it here
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
@@ -35,6 +35,23 @@ function readNew(log, onLine) {
 }
 
 const STATE = path.join('mimi', 'STATE.md'), TASKS = path.join('docs', 'tasks.md');
+
+// The project of a folder: the repository around it, also for a worktree, else the folder that holds its plan, else the folder itself.
+function projectOf(folder, home = os.homedir()) {
+  try { folder = fs.realpathSync.native(folder); } catch { }  // Windows accepts any case, the name needs one
+  let plan = '';
+  for (let dir = folder; dir && dir !== home && dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const git = path.join(dir, '.git');
+    if (mtime(git)) {
+      let link = null;
+      try { link = /^gitdir: (.+?)[\\/]\.git[\\/]worktrees[\\/]/.exec(fs.readFileSync(git, 'utf8')); } catch { }  // a folder, so no worktree
+      return link ? path.resolve(dir, link[1]) : dir;
+    }
+    if (!plan && [STATE, TASKS].some(f => mtime(path.join(dir, f)))) plan = dir;
+  }
+  return plan || folder;
+}
+
 const WANTED = new Set(['ai-title', 'custom-title', 'pr-link']);
 const ASKS = { AskUserQuestion: 'Asks you a question', ExitPlanMode: 'Its plan waits for your yes' };
 const textOf = content => typeof content === 'string' ? content
@@ -63,7 +80,7 @@ function readClaudeLine(s, line) {
   if (row.type === 'pr-link') { if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(row.prUrl)) s.prs.add(row.prUrl); return; }
   if ((row.type !== 'user' && row.type !== 'assistant') || row.isSidechain || !row.message) return;
   const time = Date.parse(row.timestamp) || 0;
-  s.cwd = row.cwd || s.cwd;
+  s.cwd ||= row.cwd;  // where it started: a later cd does not change its project
   s.branch = row.gitBranch || s.branch;
   s.automated ||= row.entrypoint === 'sdk-cli' || !!row.entrypointInherited;
   const content = row.message.content;
@@ -178,8 +195,8 @@ class Board {
   constructor({ home = os.homedir(), stateFile, temp = os.tmpdir(), github = askGitHub, now = Date.now } = {}) {
     Object.assign(this, { home, temp, github, now, stateFile });
     this.claude = path.join(home, '.claude'); this.codex = path.join(home, '.codex', 'sessions');
-    this.logs = new Map(); this.codexLogs = new Map(); this.cwds = new Map(); this.prs = new Map(); this.prsAt = 0;
-    this.saved = { moves: {}, ticks: {}, ...readJson(stateFile) };
+    this.logs = new Map(); this.codexLogs = new Map(); this.cwds = new Map(); this.used = new Map(); this.names = new Map(); this.prs = new Map(); this.prsAt = 0;
+    this.saved = { moves: {}, ...readJson(stateFile) };
   }
 
   save(change) {
@@ -190,13 +207,14 @@ class Board {
   }
 
   move(id, column) {
-    if (typeof id !== 'string' || !id || id.length > 400 || (column !== null && !COLUMNS.includes(column))) throw new Error('bad move');
+    if (typeof id !== 'string' || !id || id.length > 1000 || (column !== null && !COLUMNS.includes(column))) throw new Error('bad move');
     this.save(s => { if (column) s.moves[id] = { column, at: this.now() }; else delete s.moves[id]; });
   }
 
-  tick(key, on) {
-    if (typeof key !== 'string' || !key || key.length > 800) throw new Error('bad tick');
-    this.save(s => { if (on) s.ticks[key] = this.now(); else delete s.ticks[key]; });
+  // A name and not a path, so that a project keeps its board when its folder moves.
+  nameOf(folder) {
+    if (!this.names.has(folder)) this.names.set(folder, folder ? path.basename(projectOf(folder, this.home)) : '');
+    return this.names.get(folder);
   }
 
   async scan(days) {
@@ -206,6 +224,7 @@ class Board {
       for (const f of list(path.join(projects, d.name))) {
         if (!f.name.endsWith('.jsonl')) continue;
         const file = path.join(projects, d.name, f.name), changed = mtime(file);
+        this.used.set(d.name, Math.max(changed, this.used.get(d.name) || 0));
         if (changed < since) continue;
         let s = this.logs.get(file);
         if (!s) this.logs.set(file, s = { file, id: f.name.slice(0, -6), pos: 0, at: 0, prs: new Set(), asks: new Map(), codexCalls: [], cost: 0, worked: 0, subs: new Map(), checklist: null, said: '', last: '' });
@@ -305,10 +324,8 @@ class Board {
     return [...folders].flatMap(folder => {
       const state = path.join(folder, STATE), tasks = path.join(folder, TASKS), at = Math.max(mtime(state), mtime(tasks));
       const { next, threads } = mtime(state) ? readPlan(state) : { next: [], threads: [] };
-      const own = (from, group) => from.map(text => { const key = folder + '|' + text; return { key, group, text, done: !!this.saved.ticks[key] }; });
-      const items = [...(mtime(tasks) ? readTasks(tasks) : []).map(t => ({ group: 'Tasks', fixed: true, ...t })), ...own(next, 'Next'), ...own(threads, 'Open threads')];
-      if (!items.length) return [];
-      return [{ id: 'plan:' + folder, kind: 'plan', title: path.basename(folder), project: path.basename(folder), folder, at, column: items.every(i => i.done) ? 'done' : 'planned', why: '', items }];
+      const seen = new Set(), items = [...(mtime(tasks) ? readTasks(tasks) : []).map(t => ({ ...t, group: 'Task' })), ...next.map(text => ({ text, group: 'Next' })), ...threads.map(text => ({ text, group: 'Open thread' }))];
+      return items.filter(i => !seen.has(i.text) && seen.add(i.text)).map(i => ({ id: 'plan:' + folder + '|' + i.text, kind: 'plan', title: i.text, group: i.group, project: this.nameOf(folder), folder, at, column: i.done ? 'done' : 'planned', why: '' }));
     });
   }
 
@@ -323,7 +340,7 @@ class Board {
       const prs = [...s.prs].map(url => ({ url, name: url.split('/').slice(4, 5) + '#' + url.split('/').pop(), ...this.prs.get(url) }));
       const tasks = this.tasksOf(s), [column, why] = this.stateOf(s, proc, prs, tasks), hidden = s.automated || (folder && inside(folder, this.temp));
       const named = proc && proc.name && proc.nameSource !== 'derived' ? proc.name : '';
-      cards.push({ id: s.id, kind: 'claude', title: clean(named || s.title || (s.checklist && s.checklist.title) || s.prompt, 120), project: path.basename(folder), folder,
+      cards.push({ id: s.id, kind: 'claude', title: clean(named || s.title || (s.checklist && s.checklist.title) || s.prompt, 120), project: this.nameOf(folder), folder,
         branch: s.branch === 'HEAD' ? '' : s.branch || '', at: s.at || s.changed, column, why, live: !!proc, automated: !!hidden, prompt: s.prompt || '', last: String(s.last).trim().slice(0, 4000),
         steps: s.checklist ? s.checklist.steps : [], tasks, prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls, cost: s.cost, worked: s.worked, unpriced: !!s.unpriced });
     }
@@ -335,7 +352,7 @@ class Board {
       if (c.exec) for (const card of cards) for (const t of card.calls || []) if (t <= c.start + 1000 && t >= best) { best = t; owner = card; }
       if (owner) { owner.agents.push({ kind: 'codex', title: clean(c.prompt || 'Codex run'), model: c.model || '', at: c.at, state, cost: c.cost, unpriced: !!c.unpriced }); continue; }
       const ask = state === 'done' && !c.exec ? endQuestion(c.last) : '';
-      cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: path.basename(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
+      cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: this.nameOf(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
         column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask,
         live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], tasks: [], prs: [], agents: [], cost: c.cost, worked: c.worked, unpriced: !!c.unpriced });
     }
@@ -346,13 +363,16 @@ class Board {
         card.agents.sort((a, b) => b.at - a.at);
         for (const a of card.agents) { card.cost += a.cost; card.unpriced ||= a.unpriced; }
       }
-      // A card stays where the user put it until its session or its plan changes.
+      // A card stays where the user put it until its session goes on. A planned item has no such moment.
       const move = this.saved.moves[card.id];
-      if (move && move.at >= card.at) { card.column = move.column; card.moved = true; }
+      if (move && (card.kind === 'plan' || move.at >= card.at)) { card.column = move.column; card.moved = true; }
     }
-    // What nobody touched in this period leaves the board. Its log and its plan stay as they are.
-    const recent = cards.filter(c => c.at >= since || c.column === 'working').sort((a, b) => b.at - a.at);
-    return { days, github: this.githubState || '', cards: recent };
+    // Sessions that nobody touched in this period leave the board, open plans stay.
+    const recent = cards.filter(c => c.at >= since || c.column === 'working' || (c.kind === 'plan' && c.column !== 'done')).sort((a, b) => b.at - a.at);
+    const projects = {}, used = (name, at) => { if (name) projects[name] = Math.max(at, projects[name] || 0); };
+    for (const [dir, cwd] of this.cwds) if (cwd && !inside(cwd, this.temp)) used(this.nameOf(cwd), this.used.get(dir) || 0);
+    for (const c of cards) if (!c.automated) used(c.project, c.at);
+    return { days, github: this.githubState || '', projects: Object.entries(projects).map(([name, at]) => ({ name, at })).sort((a, b) => b.at - a.at), cards: recent };
   }
 
   refreshPrs(urls) {
@@ -407,11 +427,11 @@ function serve(board, port) {
         reading = board.read(days);
         try { return send(200, await reading); } finally { reading = null; }
       }
-      if (req.method === 'POST' && (url.pathname === '/api/move' || url.pathname === '/api/tick')) {
+      if (req.method === 'POST' && url.pathname === '/api/move') {
         if (!names.has(String(req.headers.origin).replace('http://', '')) || !/^application\/json/.test(req.headers['content-type'])) return send(403, { error: 'wrong origin' });
         let body = '';
         for await (const part of req) { body += part; if (body.length > 1e4) return send(413, { error: 'too large' }); }
-        try { const b = JSON.parse(body); if (url.pathname === '/api/move') board.move(b.id, b.column); else board.tick(b.key, b.done); } catch (e) { return send(400, { error: e.message }); }
+        try { const b = JSON.parse(body); board.move(b.id, b.column); } catch (e) { return send(400, { error: e.message }); }
         return send(200, { ok: true });
       }
       send(404, { error: 'not found' });
@@ -437,9 +457,11 @@ async function main(args) {
     for (let i = 0; i < 40 && (!running || running.old); i++) { await new Promise(r => setTimeout(r, 150)); running = await ping(); }
   }
   if (!running || running.app !== 'obs-board') throw new Error(`The board could not start. If another program uses port ${port}, try: obs board --port ${port + 1}`);
-  console.log(address);
-  if (!args.includes('--no-open')) spawn('cmd', ['/c', 'start', '', address], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+  // In the user folder there is no project, so the page lists all of them. encodeURIComponent leaves nothing that cmd reads as a command.
+  const here = process.cwd(), page = here === os.homedir() ? address : address + '/?project=' + encodeURIComponent(path.basename(projectOf(here))).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+  console.log(page);
+  if (!args.includes('--no-open')) spawn('cmd', ['/c', 'start', '', page], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exit(1); });
-module.exports = { Board, serve, endQuestion };
+module.exports = { Board, serve, endQuestion, projectOf };

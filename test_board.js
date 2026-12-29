@@ -1,6 +1,6 @@
 // Run: node test_board.js
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), assert = require('assert');
-const { Board, serve, endQuestion } = require('./board.js');
+const { Board, serve, endQuestion, projectOf } = require('./board.js');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'obs-board-')), home = path.join(root, 'home'), project = path.join(home, 'shop');
 const stamp = ms => new Date(Date.now() - ms).toISOString(), MIN = 60e3;
 const save = (file, text, age = 0) => { file = path.join(home, file); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, text); const t = new Date(Date.now() - age); fs.utimesSync(file, t, t); };
@@ -73,8 +73,9 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   assert.deepStrictEqual(card('done').agents.map(a => a.title + ' ' + a.state).sort(), ['Hung agent stopped', 'Read the code done']);
   assert.deepStrictEqual(card('driver').agents.map(a => a.title), ['Review child']);
   assert.deepStrictEqual([card('bot').automated, card('lonely').automated, card('own').automated], [true, true, false]);
-  const plan = data.cards.find(c => c.kind === 'plan');
-  assert.deepStrictEqual(plan.items.map(i => [i.group, i.text, i.done]), [['Tasks', 'T1 Shared base', true], ['Tasks', 'T2 Checkout', false], ['Next', 'Sell tea and coffee', false], ['Next', 'Open a door', false]]);
+  const plan = text => data.cards.find(c => c.kind === 'plan' && c.title === text), plans = () => data.cards.filter(c => c.kind === 'plan').map(c => [c.group, c.title, c.column]);
+  assert.deepStrictEqual(plans(), [['Task', 'T1 Shared base', 'done'], ['Task', 'T2 Checkout', 'planned'], ['Next', 'Sell tea and coffee', 'planned'], ['Next', 'Open a door', 'planned']]);
+  assert.deepStrictEqual(data.projects.map(p => p.name), ['shop']);
   // 100k + 100k + 50k output tokens at $20 a million; a repeated line counts once.
   assert.deepStrictEqual([card('paid').cost.toFixed(2), card('paid').agents[0].cost.toFixed(2), Math.round(card('paid').worked / MIN)], ['5.00', '1.00', 3]);
   assert.deepStrictEqual(card('crew').tasks, [
@@ -85,18 +86,23 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   assert.strictEqual(card('driver').agents[0].cost.toFixed(2), '2.00');
 
   // A moved card stays until its session does something new, also after a restart.
-  board.move('done', 'review'); board.tick(plan.items[2].key, true);
+  board.move('done', 'review'); board.move(plan('Open a door').id, 'done');
   data = await new Board(options).read(7);
-  assert.deepStrictEqual([column('done'), data.cards.find(c => c.kind === 'plan').items[2].done], ['review', true]);
+  assert.deepStrictEqual([column('done'), plan('Open a door').column], ['review', 'done']);
   session('done', [user('One more thing', { timestamp: new Date(Date.now() + 1000).toISOString() }), reply('Ready.', 'end_turn', { timestamp: new Date(Date.now() + 2000).toISOString() })], 0);
   data = await board.read(7);
   assert.strictEqual(column('done'), 'done');
 
-  // A project that nobody touched in the period leaves the board, and comes back with a longer one.
-  const old = new Date(Date.now() - 3 * 864e5), plans = () => data.cards.filter(c => c.kind === 'plan').length;
+  // What was done before the period leaves the board. Open plans stay.
+  const old = new Date(Date.now() - 3 * 864e5);
   for (const file of ['shop/mimi/STATE.md', 'shop/docs/tasks.md']) fs.utimesSync(path.join(home, file), old, old);
-  data = await board.read(2); assert.strictEqual(plans(), 0);
-  data = await board.read(7); assert.strictEqual(plans(), 1);
+  data = await board.read(2); assert.deepStrictEqual(plans().map(p => p[1]), ['T2 Checkout', 'Sell tea and coffee']);
+  data = await board.read(7); assert.strictEqual(plans().length, 4);
+
+  // The project of a subfolder and of a worktree is the repository.
+  const repo = path.join(home, 'big'), tree = path.join(home, 'trees', 'try');
+  save('big/.git/HEAD', ''); save('big/src/a.js', ''); save('trees/try/.git', `gitdir: ${repo.replace(/\\/g, '/')}/.git/worktrees/try\n`);
+  assert.deepStrictEqual([path.join(repo, 'src'), tree, path.join(project, 'gone'), path.join(home, 'loose')].map(d => path.basename(projectOf(d, home))), ['big', 'big', 'shop', 'loose']);
 
   // A half-written line is read once it is complete.
   const line = rows([reply('Shall I go on?')]);
