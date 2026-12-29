@@ -216,9 +216,10 @@ class Board {
       }
     }
     const walk = (dir, depth) => list(dir).flatMap(e => e.isDirectory() && depth ? walk(path.join(dir, e.name), depth - 1) : e.name.endsWith('.jsonl') ? [path.join(dir, e.name)] : []);
+    // A recent session may have started its Codex runs long ago, and they count in its cost.
     for (const file of walk(this.codex, 3)) {
       const changed = mtime(file);
-      if (changed < since) continue;
+      if (changed < this.now() - 30 * DAY) continue;
       let c = this.codexLogs.get(file);
       if (!c) this.codexLogs.set(file, c = { file, pos: 0, at: 0, cost: 0, worked: 0, state: 'working' });
       if (c.changed === changed) continue;
@@ -317,25 +318,22 @@ class Board {
     const sessions = [...this.logs.values()].filter(s => s.changed >= since && (s.prompt || s.title));
     const wanted = new Set(sessions.filter(s => !s.automated).flatMap(s => [...s.prs]));
     this.refreshPrs(wanted);
-    let automated = 0;
     for (const s of sessions) {
       const proc = running.get(s.id), folder = s.cwd || '';
       const prs = [...s.prs].map(url => ({ url, name: url.split('/').slice(4, 5) + '#' + url.split('/').pop(), ...this.prs.get(url) }));
       const tasks = this.tasksOf(s), [column, why] = this.stateOf(s, proc, prs, tasks), hidden = s.automated || (folder && inside(folder, this.temp));
-      if (hidden) automated++;
       const named = proc && proc.name && proc.nameSource !== 'derived' ? proc.name : '';
       cards.push({ id: s.id, kind: 'claude', title: clean(named || s.title || (s.checklist && s.checklist.title) || s.prompt, 120), project: path.basename(folder), folder,
         branch: s.branch === 'HEAD' ? '' : s.branch || '', at: s.at || s.changed, column, why, live: !!proc, automated: !!hidden, prompt: s.prompt || '', last: String(s.last).trim().slice(0, 4000),
         steps: s.checklist ? s.checklist.steps : [], tasks, prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls, cost: s.cost, worked: s.worked, unpriced: !!s.unpriced });
     }
     for (const c of this.codexLogs.values()) {
-      if (c.changed < since || !c.id) continue;
+      if (!c.id) continue;
       const state = c.state === 'working' && this.now() - c.changed > 10 * 60e3 ? 'stopped' : c.state;
       // Codex does not name the Claude session that started it: take the latest shell call that names codex, at most 2 minutes earlier.
       let owner = null, best = c.start - 120e3;
       if (c.exec) for (const card of cards) for (const t of card.calls || []) if (t <= c.start + 1000 && t >= best) { best = t; owner = card; }
       if (owner) { owner.agents.push({ kind: 'codex', title: clean(c.prompt || 'Codex run'), model: c.model || '', at: c.at, state, cost: c.cost, unpriced: !!c.unpriced }); continue; }
-      if (c.exec) automated++;
       const ask = state === 'done' && !c.exec ? endQuestion(c.last) : '';
       cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: path.basename(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
         column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask,
@@ -352,8 +350,9 @@ class Board {
       const move = this.saved.moves[card.id];
       if (move && move.at >= card.at) { card.column = move.column; card.moved = true; }
     }
-    cards.sort((a, b) => b.at - a.at);
-    return { days, automated, github: this.githubState || '', cards };
+    // What nobody touched in this period leaves the board. Its log and its plan stay as they are.
+    const recent = cards.filter(c => c.at >= since || c.column === 'working').sort((a, b) => b.at - a.at);
+    return { days, github: this.githubState || '', cards: recent };
   }
 
   refreshPrs(urls) {

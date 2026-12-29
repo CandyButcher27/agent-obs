@@ -72,7 +72,7 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   assert.strictEqual(card('done').title, 'Fix till');
   assert.deepStrictEqual(card('done').agents.map(a => a.title + ' ' + a.state).sort(), ['Hung agent stopped', 'Read the code done']);
   assert.deepStrictEqual(card('driver').agents.map(a => a.title), ['Review child']);
-  assert.deepStrictEqual([card('bot').automated, card('lonely').automated, card('own').automated, data.automated], [true, true, false, 2]);
+  assert.deepStrictEqual([card('bot').automated, card('lonely').automated, card('own').automated], [true, true, false]);
   const plan = data.cards.find(c => c.kind === 'plan');
   assert.deepStrictEqual(plan.items.map(i => [i.group, i.text, i.done]), [['Tasks', 'T1 Shared base', true], ['Tasks', 'T2 Checkout', false], ['Next', 'Sell tea and coffee', false], ['Next', 'Open a door', false]]);
   // 100k + 100k + 50k output tokens at $20 a million; a repeated line counts once.
@@ -91,6 +91,12 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   session('done', [user('One more thing', { timestamp: new Date(Date.now() + 1000).toISOString() }), reply('Ready.', 'end_turn', { timestamp: new Date(Date.now() + 2000).toISOString() })], 0);
   data = await board.read(7);
   assert.strictEqual(column('done'), 'done');
+
+  // A project that nobody touched in the period leaves the board, and comes back with a longer one.
+  const old = new Date(Date.now() - 3 * 864e5), plans = () => data.cards.filter(c => c.kind === 'plan').length;
+  for (const file of ['shop/mimi/STATE.md', 'shop/docs/tasks.md']) fs.utimesSync(path.join(home, file), old, old);
+  data = await board.read(2); assert.strictEqual(plans(), 0);
+  data = await board.read(7); assert.strictEqual(plans(), 1);
 
   // A half-written line is read once it is complete.
   const line = rows([reply('Shall I go on?')]);

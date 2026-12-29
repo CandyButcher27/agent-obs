@@ -161,7 +161,7 @@ If you use `/resume` in the Claude pane, the live view moves to that session.
 
 ## Board
 
-`obs board` opens a web page with one card for each Claude Code or Codex session, from all projects on this computer. The card shows what the session cost at API prices, with its agents, and how long it worked. Inside are its agents, steps, last message and pull requests. It needs Node.js 20 or newer.
+`obs board` opens a web page with one card for each Claude Code or Codex session, from all projects on this computer. The card shows its project, what it cost at API prices with its agents, and its question if it has one. Inside are its agents, steps, working time, last message and pull requests. It needs Node.js 20 or newer.
 
 | Column | What is in it |
 |---|---|
@@ -173,9 +173,11 @@ If you use `/resume` in the Claude pane, the live view moves to that session.
 
 The columns come from the logs, so a card can be wrong. Drag it, or open it and choose a column. It stays there until its session goes on or its plan changes.
 
+A session or plan that nobody touched for 2 days leaves the board. Nothing is deleted: choose a longer period at the top right to see it again.
+
 - Tasks of an `/orchestrate` run ([candy-skills](https://github.com/CandyButcher27/candy-skills) 1.5 or newer) show their stage, and for each round whether checks and review passed.
 - The board only shows work. It does not start, stop or change a session.
-- Runs without a person, such as `claude -p` and `codex exec`, are hidden behind "Automated runs". Codex runs that Claude started a moment before are agents in Claude's card.
+- Runs without a person, such as `claude -p` and `codex exec`, are hidden. Choose "Automated runs" in the project list to see them. Codex runs that Claude started a moment before are agents in Claude's card.
 - Cloud sessions leave no log here, so they are missing. So are Gemini runs.
 - It answers only on your computer, at `http://127.0.0.1:4777`, and ends 10 minutes after you close the page. `obs board --port 5000` uses another port.
 
