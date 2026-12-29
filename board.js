@@ -4,6 +4,7 @@
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFile, spawn } = require('child_process');
+const { priceOf, claudeCost, codexCost } = require('./costs.js');
 
 const DAY = 864e5, COLUMNS = ['planned', 'working', 'needs', 'review', 'done'];
 const clean = (s, max = 160) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s; };
@@ -33,10 +34,24 @@ function readNew(log, onLine) {
   } finally { fs.closeSync(fd); }
 }
 
+const STATE = path.join('mimi', 'STATE.md'), TASKS = path.join('docs', 'tasks.md');
 const WANTED = new Set(['ai-title', 'custom-title', 'pr-link']);
 const ASKS = { AskUserQuestion: 'Asks you a question', ExitPlanMode: 'Its plan waits for your yes' };
 const textOf = content => typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
+
+// One reply is logged as several lines that repeat the same usage.
+function addCost(s, message) {
+  if (!message.usage || message.id === s.counted || message.model === '<synthetic>') return;
+  s.counted = message.id;
+  if (priceOf(message.model)) s.cost += claudeCost(message.model, message.usage); else s.unpriced = true;
+}
+
+// Working time: a gap over 10 minutes is a pause, and the wait for the next prompt is the user's time.
+function addTime(s, time, waited) {
+  if (s.clock && !waited && time > s.clock && time - s.clock <= 10 * 60e3) s.worked += time - s.clock;
+  if (!s.clock || time > s.clock) s.clock = time;
+}
 
 function readClaudeLine(s, line) {
   const head = line.subarray(0, 48).toString('latin1'), type = /^\{"type":"([^"]+)"/.exec(head);
@@ -55,11 +70,12 @@ function readClaudeLine(s, line) {
 
   if (row.type === 'user') {
     const results = Array.isArray(content) ? content.filter(b => b.type === 'tool_result') : [];
-    if (results.length) { for (const b of results) s.asks.delete(b.tool_use_id); s.at = time; s.open = true; return; }
+    if (results.length) { for (const b of results) s.asks.delete(b.tool_use_id); addTime(s, time); s.at = time; s.open = true; return; }
     const text = textOf(content).trim();
-    if (text.startsWith('[Request interrupted')) { s.at = time; s.open = false; s.asks.clear(); s.end = 'You stopped it'; return; }
+    if (text.startsWith('[Request interrupted')) { addTime(s, time); s.at = time; s.open = false; s.asks.clear(); s.end = 'You stopped it'; return; }
     // Skill texts and the output of slash commands are not prompts.
     if ((row.isMeta && !row.promptSource) || /^<(command-|local-command|bash-)/.test(text)) return;
+    addTime(s, time, !s.open);
     s.at = time; s.open = true; s.end = ''; s.said = ''; s.asks.clear();
     if (!s.prompt && !text.startsWith('<task-notification>')) {
       // A thread of a Claude project wraps the person's words in a message tag.
@@ -69,6 +85,7 @@ function readClaudeLine(s, line) {
     return;
   }
 
+  addTime(s, time); addCost(s, row.message);
   s.at = time;
   if (row.isApiErrorMessage) { s.open = false; s.end = 'Failed: ' + clean(textOf(content), 120); return; }
   s.end = '';
@@ -94,19 +111,34 @@ function readChecklist(text) {
 
 function readCodexLine(c, line) {
   const text = line.toString('utf8');
-  if (!/"type":"(session_meta|task_started|task_complete|turn_aborted|message)"/.test(text.slice(0, 400))) return;
+  if (!/"type":"(session_meta|turn_context|token_count|task_started|task_complete|turn_aborted|message)"/.test(text.slice(0, 400))) return;
   let row;
   try { row = JSON.parse(text); } catch { return; }
   const p = row.payload || {}, time = Date.parse(row.timestamp) || 0;
   if (row.type === 'session_meta') { c.id = p.id; c.cwd = p.cwd; c.start = Date.parse(p.timestamp) || time; c.exec = p.originator === 'codex_exec'; c.branch = p.git && p.git.branch; }
-  else if (p.type === 'task_started') c.state = 'working';
+  else if (row.type === 'turn_context') c.model = p.model;
+  else if (p.type === 'token_count') {
+    const t = p.info && p.info.total_token_usage;
+    if (t) { c.cost = codexCost(c.model, t.input_tokens, t.cached_input_tokens, t.output_tokens); c.unpriced = !priceOf(c.model); }
+  } else if (p.type === 'task_started') { addTime(c, time, true); c.state = 'working'; }
   else if (p.type === 'task_complete') { c.state = 'done'; c.last = p.last_agent_message || c.last; }
   else if (p.type === 'turn_aborted') c.state = 'stopped';
   else if (p.type === 'message' && p.role === 'user') {
     const said = (p.content || []).map(x => x.text || '').join('\n').trim();
     if (!c.prompt && said && !/^(<|# AGENTS\.md)/.test(said)) c.prompt = clean(said, 400);
   } else if (p.type === 'message' && p.role === 'assistant') c.last = (p.content || []).map(x => x.text || '').join('\n') || c.last;
-  c.at = time || c.at;
+  if (time) { addTime(c, time); c.at = time; }
+}
+
+// The task list that kickoff writes and orchestrate ticks off: "## T1 Title", with "Status: done" below it.
+function readTasks(file) {
+  const tasks = [];
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const task = /^##\s+(T\d+\b.*)/.exec(line), status = /^\W*Status\W+(.+)/i.exec(line);
+    if (task) tasks.push({ text: clean(task[1].replace(/[`*]/g, ''), 400), done: false });
+    else if (status && tasks.length) tasks[tasks.length - 1].done = /^done\b/i.test(status[1]);
+  }
+  return tasks;
 }
 
 // The planned work of a project: "Next" and "Open threads" in the mimi/STATE.md that its agents keep.
@@ -164,7 +196,7 @@ class Board {
         const file = path.join(projects, d.name, f.name), changed = mtime(file);
         if (changed < since) continue;
         let s = this.logs.get(file);
-        if (!s) this.logs.set(file, s = { file, id: f.name.slice(0, -6), pos: 0, at: 0, prs: new Set(), asks: new Map(), codexCalls: [], checklist: null, said: '', last: '' });
+        if (!s) this.logs.set(file, s = { file, id: f.name.slice(0, -6), pos: 0, at: 0, prs: new Set(), asks: new Map(), codexCalls: [], cost: 0, worked: 0, subs: new Map(), checklist: null, said: '', last: '' });
         if (s.changed === changed) continue;
         s.changed = changed;
         readNew(s, line => readClaudeLine(s, line));
@@ -176,7 +208,7 @@ class Board {
       const changed = mtime(file);
       if (changed < since) continue;
       let c = this.codexLogs.get(file);
-      if (!c) this.codexLogs.set(file, c = { file, pos: 0, at: 0, state: 'working' });
+      if (!c) this.codexLogs.set(file, c = { file, pos: 0, at: 0, cost: 0, worked: 0, state: 'working' });
       if (c.changed === changed) continue;
       c.changed = changed;
       readNew(c, line => readCodexLine(c, line));
@@ -202,7 +234,13 @@ class Board {
       const file = path.join(dir, f.name), meta = readJson(file);
       if (!meta) return [];
       const at = mtime(file.replace('.meta.json', '.jsonl')) || mtime(file);
-      return [{ kind: 'claude', title: clean(meta.description || meta.agentType), model: meta.model || '', at,
+      let sub = s.subs.get(f.name);
+      if (!sub) s.subs.set(f.name, sub = { file: file.replace('.meta.json', '.jsonl'), pos: 0, cost: 0 });
+      if (sub.changed !== at) {
+        sub.changed = at;
+        readNew(sub, line => { if (line.includes('"type":"assistant"')) try { const row = JSON.parse(line.toString('utf8')); if (row.type === 'assistant') addCost(sub, row.message); } catch { } });
+      }
+      return [{ kind: 'claude', title: clean(meta.description || meta.agentType), model: meta.model || '', at, cost: sub.cost, unpriced: !!sub.unpriced,
         state: meta.finished ? 'done' : live && this.now() - at < 10 * 60e3 ? 'working' : 'stopped' }];
     });
   }
@@ -223,7 +261,7 @@ class Board {
   }
 
   plans() {
-    const projects = path.join(this.claude, 'projects'), files = new Set();
+    const projects = path.join(this.claude, 'projects'), folders = new Set();
     for (const s of this.logs.values()) if (s.cwd) this.cwds.set(path.basename(path.dirname(s.file)), s.cwd);
     for (const d of list(projects)) {
       if (!d.isDirectory()) continue;
@@ -239,16 +277,16 @@ class Board {
       }
       // A session may start in a subfolder, so look upwards too, but never at or above the user folder.
       for (let dir = this.cwds.get(d.name); dir && inside(dir, this.home) && dir !== this.home; dir = path.dirname(dir)) {
-        const file = path.join(dir, 'mimi', 'STATE.md');
-        if (!inside(dir, this.temp) && fs.existsSync(file)) files.add(fs.realpathSync.native(file));
+        if (!inside(dir, this.temp) && [STATE, TASKS].some(f => fs.existsSync(path.join(dir, f)))) folders.add(fs.realpathSync.native(dir));
       }
     }
-    return [...files].flatMap(file => {
-      const { next, threads } = readPlan(file), folder = path.dirname(path.dirname(file));
-      if (!next.length && !threads.length) return [];
-      const items = (from, group) => from.map(text => { const key = folder + '|' + text; return { key, group, text, done: !!this.saved.ticks[key] }; });
-      return [{ id: 'plan:' + folder, kind: 'plan', title: path.basename(folder), project: path.basename(folder), folder, at: mtime(file), column: 'planned', why: '',
-        items: [...items(next, 'Next'), ...items(threads, 'Open threads')] }];
+    return [...folders].flatMap(folder => {
+      const state = path.join(folder, STATE), tasks = path.join(folder, TASKS), at = Math.max(mtime(state), mtime(tasks));
+      const { next, threads } = mtime(state) ? readPlan(state) : { next: [], threads: [] };
+      const own = (from, group) => from.map(text => { const key = folder + '|' + text; return { key, group, text, done: !!this.saved.ticks[key] }; });
+      const items = [...(mtime(tasks) ? readTasks(tasks) : []).map(t => ({ group: 'Tasks', fixed: true, ...t })), ...own(next, 'Next'), ...own(threads, 'Open threads')];
+      if (!items.length) return [];
+      return [{ id: 'plan:' + folder, kind: 'plan', title: path.basename(folder), project: path.basename(folder), folder, at, column: items.every(i => i.done) ? 'done' : 'planned', why: '', items }];
     });
   }
 
@@ -267,7 +305,7 @@ class Board {
       const named = proc && proc.name && proc.nameSource !== 'derived' ? proc.name : '';
       cards.push({ id: s.id, kind: 'claude', title: clean(named || s.title || (s.checklist && s.checklist.title) || s.prompt, 120), project: path.basename(folder), folder,
         branch: s.branch === 'HEAD' ? '' : s.branch || '', at: s.at || s.changed, column, why, live: !!proc, automated: !!hidden, prompt: s.prompt || '', last: String(s.last).trim().slice(0, 4000),
-        steps: s.checklist ? s.checklist.steps : [], prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls });
+        steps: s.checklist ? s.checklist.steps : [], prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls, cost: s.cost, worked: s.worked, unpriced: !!s.unpriced });
     }
     for (const c of this.codexLogs.values()) {
       if (c.changed < since || !c.id) continue;
@@ -275,17 +313,20 @@ class Board {
       // Codex does not name the Claude session that started it: take the latest shell call that names codex, at most 2 minutes earlier.
       let owner = null, best = c.start - 120e3;
       if (c.exec) for (const card of cards) for (const t of card.calls || []) if (t <= c.start + 1000 && t >= best) { best = t; owner = card; }
-      if (owner) { owner.agents.push({ kind: 'codex', title: clean(c.prompt || 'Codex run'), model: '', at: c.at, state }); continue; }
+      if (owner) { owner.agents.push({ kind: 'codex', title: clean(c.prompt || 'Codex run'), model: c.model || '', at: c.at, state, cost: c.cost, unpriced: !!c.unpriced }); continue; }
       if (c.exec) automated++;
       const ask = state === 'done' && !c.exec ? endQuestion(c.last) : '';
       cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: path.basename(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
         column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask,
-        live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], prs: [], agents: [] });
+        live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], prs: [], agents: [], cost: c.cost, worked: c.worked, unpriced: !!c.unpriced });
     }
     cards.push(...this.plans());
     for (const card of cards) {
       delete card.calls;
-      if (card.agents) card.agents.sort((a, b) => b.at - a.at);
+      if (card.agents) {
+        card.agents.sort((a, b) => b.at - a.at);
+        for (const a of card.agents) { card.cost += a.cost; card.unpriced ||= a.unpriced; }
+      }
       // A card stays where the user put it until its session or its plan changes.
       const move = this.saved.moves[card.id];
       if (move && move.at >= card.at) { card.column = move.column; card.moved = true; }
@@ -381,4 +422,4 @@ async function main(args) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exit(1); });
-module.exports = { Board, serve, endQuestion, readPlan };
+module.exports = { Board, serve, endQuestion };

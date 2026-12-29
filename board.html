@@ -97,7 +97,7 @@ dialog::backdrop { background: rgb(10 11 7 / .6); }
 <dialog id="details" aria-labelledby="detailsTitle"></dialog>
 <script>
 'use strict';
-const COLUMNS = [['planned', 'Planned', 'Nothing planned. Plans come from the “Next” and “Open threads” lists in mimi/STATE.md.'], ['working', 'Working', 'No agent is working.'],
+const COLUMNS = [['planned', 'Planned', 'Nothing planned. Plans come from the “Next” and “Open threads” lists in mimi/STATE.md and from docs/tasks.md.'], ['working', 'Working', 'No agent is working.'],
   ['needs', 'Needs you', 'Nothing waits for you.'], ['review', 'In review', 'No open pull request.'], ['done', 'Done', 'Nothing finished in this period.']];
 const $ = id => document.getElementById(id), params = new URLSearchParams(location.search), shown = {};
 let data = null, drawn = '', dragging = null, openId = null, openCard = '', timer = 0, asked = 0;
@@ -109,6 +109,8 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 const age = at => { const m = Math.max(0, (Date.now() - at) / 60e3); return m < 1 ? 'now' : m < 60 ? Math.floor(m) + 'm' : m < 1440 ? Math.floor(m / 60) + 'h' : Math.floor(m / 1440) + 'd'; };
+const money = c => '$' + c.toFixed(2);
+const spent = ms => { const m = Math.round(ms / 60e3); return m < 1 ? 'under 1m' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; };
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 function strip(card) {
@@ -123,6 +125,8 @@ function strip(card) {
     if (card.agents.length) meta.append(el('span', { textContent: busy ? `${busy} of ${plural(card.agents.length, 'agent')} working` : plural(card.agents.length, 'agent') }));
     const pulls = card.prs.filter(p => p.state === 'OPEN');
     if (pulls.length) meta.append(el('span', { textContent: pulls.map(p => p.name).join(', ') }));
+    if (card.cost >= .005) meta.append(el('span', { textContent: money(card.cost), title: 'At API prices, agents included' }));
+    if (card.worked) meta.append(el('span', { textContent: spent(card.worked), title: 'Time it worked, without waiting for you' }));
     const step = card.steps.find(s => s.state === 'working');
     const now = card.column === 'needs' ? card.why : card.column === 'working' && step ? step.text : '';
     if (now) what.append(el('span', { className: 'now', textContent: now }));
@@ -177,22 +181,23 @@ function show(id) {
   const place = el('select', { onchange: e => move(id, e.target.value) }, ...COLUMNS.map(([v, t]) => el('option', { value: v, textContent: t, selected: v === card.column })));
   place.setAttribute('aria-label', 'Column');
   const parts = [el('div', { className: 'sheet-top' }, el('h2', { id: 'detailsTitle', textContent: card.title }), el('button', { type: 'button', textContent: 'Close', onclick: () => box.close() })),
-    el('p', { textContent: [card.kind === 'plan' ? 'mimi/STATE.md' : card.kind === 'codex' ? 'Codex' : 'Claude', card.folder, card.branch].filter(Boolean).join(', ') }),
+    el('p', { textContent: [card.kind === 'plan' ? 'Project' : card.kind === 'codex' ? 'Codex' : 'Claude', card.folder, card.branch].filter(Boolean).join(', ') }),
     card.why ? el('p', { textContent: card.why }) : null,
+    card.kind === 'plan' ? null : el('p', { textContent: `${money(card.cost)} at API prices, agents included${card.unpriced ? ', without a model that has no known price' : ''}. ${card.worked ? 'Worked ' + spent(card.worked) + '.' : ''}` }),
     el('div', { className: 'place' }, place, card.moved ? el('button', { type: 'button', textContent: 'Undo my move', onclick: () => move(id, null) }) : null)];
   if (card.kind === 'plan') {
-    for (const group of ['Next', 'Open threads']) {
+    for (const group of ['Tasks', 'Next', 'Open threads']) {
       const items = card.items.filter(i => i.group === group);
       if (!items.length) continue;
-      parts.push(el('h3', { textContent: group }), el('ul', { className: 'rows' }, ...items.map(i => el('li', {}, el('label', {},
+      parts.push(el('h3', { textContent: group }), el('ul', { className: 'rows' }, ...items.map(i => i.fixed ? row(i.done ? 'Done' : 'To do', i.text) : el('li', {}, el('label', {},
         el('input', { type: 'checkbox', checked: i.done, onchange: e => post('tick', { key: i.key, done: e.target.checked }) }), el('span', { className: i.done ? 'ticked' : '', textContent: i.text }))))));
     }
-    parts.push(el('p', { className: 'empty', textContent: 'A tick is kept on this board only. The agents rewrite the list at the end of a session.' }));
+    parts.push(el('p', { className: 'empty', textContent: 'Tasks come from docs/tasks.md. Other ticks are kept on this board only, and the agents rewrite that list at the end of a session.' }));
   } else {
     if (card.last) parts.push(el('h3', { textContent: 'Last message' }), el('div', { className: 'said', textContent: card.last, tabIndex: 0 }));
     if (card.steps.length) parts.push(el('h3', { textContent: 'Steps' }), el('ul', { className: 'rows' }, ...card.steps.map(s => row({ done: 'Done', working: 'Now', todo: 'To do' }[s.state], s.text))));
     if (card.agents.length) parts.push(el('h3', { textContent: 'Agents' }), el('ul', { className: 'rows' }, ...card.agents.map(a => row({ done: 'Done', working: 'Working', stopped: 'Stopped' }[a.state] || a.state,
-      a.title + ' ', el('span', { className: a.kind, textContent: [a.kind === 'codex' ? 'Codex' : 'Claude', a.model].filter(Boolean).join(' ') }), `, ${age(a.at)}`))));
+      a.title + ' ', el('span', { className: a.kind, textContent: [a.kind === 'codex' ? 'Codex' : 'Claude', a.model].filter(Boolean).join(' ') }), `, ${age(a.at)}${a.cost >= .005 ? ', ' + money(a.cost) : ''}`))));
     if (card.prs.length) parts.push(el('h3', { textContent: 'Pull requests' }), el('ul', { className: 'rows' }, ...card.prs.map(p => row(p.draft && p.state === 'OPEN' ? 'Draft' : { OPEN: 'Open', MERGED: 'Merged', CLOSED: 'Closed' }[p.state] || 'Unknown',
       el('a', { href: p.url, target: '_blank', rel: 'noreferrer', textContent: p.name }), p.title ? ' ' + p.title : ''))));
     if (card.prompt) parts.push(el('h3', { textContent: 'First prompt' }), el('p', { textContent: card.prompt }));

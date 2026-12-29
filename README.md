@@ -161,11 +161,11 @@ If you use `/resume` in the Claude pane, the live view moves to that session.
 
 ## Board
 
-`obs board` opens a web page with one card for each Claude Code or Codex session, from all projects on this computer. Its agents, steps, last message and pull requests are inside the card. It needs Node.js 20 or newer.
+`obs board` opens a web page with one card for each Claude Code or Codex session, from all projects on this computer. The card shows what the session cost at API prices, with its agents, and how long it worked. Inside are its agents, steps, last message and pull requests. It needs Node.js 20 or newer.
 
 | Column | What is in it |
 |---|---|
-| Planned | One card per project, from the lists "Next" and "Open threads" in its `mimi/STATE.md` ([mimi](https://github.com/CandyButcher27/mimi)). Without that file the column stays empty. |
+| Planned | One card per project, from the lists "Next" and "Open threads" in its `mimi/STATE.md` ([mimi](https://github.com/CandyButcher27/mimi)) and the tasks in its `docs/tasks.md`: a heading `## T1 Title` for each, with a line `Status: done` once it is. Without these files the column stays empty. |
 | Working | Claude or Codex works on it right now |
 | Needs you | It ended with a question, waits for an answer, failed, broke off or left steps open. The card shows the question. |
 | In review | It has an open pull request |

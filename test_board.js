@@ -5,6 +5,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'obs-board-')), home = path.j
 const stamp = ms => new Date(Date.now() - ms).toISOString(), MIN = 60e3;
 const save = (file, text, age = 0) => { file = path.join(home, file); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, text); const t = new Date(Date.now() - age); fs.utimesSync(file, t, t); };
 const rows = list => list.map(r => JSON.stringify(r) + '\n').join('');
+const usage = (id, output_tokens) => ({ id, model: 'claude-opus-5-6', usage: { input_tokens: 0, output_tokens } });
 const base = { cwd: project, gitBranch: 'main', entrypoint: 'cli' };
 const user = (content, extra = {}) => ({ parentUuid: null, type: 'user', message: { role: 'user', content }, timestamp: stamp(9 * MIN), ...base, ...extra });
 const reply = (content, stop_reason = 'end_turn', extra = {}) => ({ parentUuid: 'a', type: 'assistant', message: { role: 'assistant', stop_reason, content: typeof content === 'string' ? [{ type: 'text', text: content }] : content }, timestamp: stamp(8 * MIN), ...base, ...extra });
@@ -33,6 +34,12 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   session('steps', [user('<relay>note</relay><message trigger="true" id="1">make a board</message>', { isMeta: true, promptSource: 'system' }),
     reply(use('mcp__x__update_progress_checklist', { text: 'Board\n\n✓ read\n✱ build\n○ test' }), 'tool_use'),
     reply(use('mcp__x__post_message', { text: 'Half is ready.' }), 'tool_use'), reply('Is this only for the log?')]);
+  const paid = (id, tokens, ago, stop) => { const r = reply('ok', stop, { timestamp: stamp(ago) }); Object.assign(r.message, usage(id, tokens)); return r; };
+  // 2 minutes of work, 5 of waiting for the prompt, 1 of work, a pause of 20, no more work.
+  session('paid', [user('Go', { timestamp: stamp(60 * MIN) }), paid('m1', 1e5, 58 * MIN), paid('m1', 1e5, 58 * MIN), user('More', { timestamp: stamp(53 * MIN) }), paid('m2', 1e5, 52 * MIN, 'tool_use'), paid('m3', 0, 32 * MIN)]);
+  save('.claude/projects/p/paid/subagents/agent-1.meta.json', JSON.stringify({ description: 'Helper', finished: true }));
+  save('.claude/projects/p/paid/subagents/agent-1.jsonl', rows([paid('s1', 5e4, 55 * MIN)]));
+  save('shop/docs/tasks.md', '# Tasks\n\n## T1 Shared base\nNeeds: nothing\nStatus: done\n\n## T2 Checkout\nNeeds: T1\n');
   session('ancient', [user('Old work'), reply('Done.')], 20 * 864e5);
   save('.claude/sessions/1.json', JSON.stringify({ pid: process.pid, sessionId: 'busy', status: 'busy' }));
   save('.claude/projects/p/done/subagents/agent-1.meta.json', JSON.stringify({ description: 'Read the code', model: 'opus', finished: true }));
@@ -41,6 +48,8 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   const codex = (id, originator, start, end) => save(`.codex/sessions/2026/12/29/rollout-${id}.jsonl`, rows([
     { timestamp: stamp(start), type: 'session_meta', payload: { id, cwd: project, originator, timestamp: stamp(start) } },
     { timestamp: stamp(start), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ text: 'Review ' + id }] } },
+    { timestamp: stamp(start), type: 'turn_context', payload: { model: 'gpt-6-sol' } },
+    { timestamp: stamp(start), type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 1e6, cached_input_tokens: 0, output_tokens: 0 } } } },
     { timestamp: stamp(start), type: 'event_msg', payload: { type: end } }]), 7 * MIN);
   session('driver', [user('Ask Codex'), reply(use('Bash', { command: 'codex exec "review"' }), 'tool_use'), user([{ type: 'tool_result', tool_use_id: 't1' }]), reply('Reviewed.')]);
   codex('child', 'codex_exec', 7.5 * MIN, 'task_complete');
@@ -53,7 +62,7 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   await new Promise(setImmediate);
   let data = await board.read(7);
   const card = id => data.cards.find(c => c.id === id), column = id => card(id) && card(id).column;
-  const expected = { done: 'done', asks: 'needs', 'old-question': 'done', 'tool-ask': 'needs', answered: 'done', broke: 'needs', fresh: 'working', busy: 'working', error: 'needs', stopped: 'needs', review: 'review', steps: 'needs', driver: 'done', own: 'done', ancient: undefined };
+  const expected = { done: 'done', asks: 'needs', 'old-question': 'done', 'tool-ask': 'needs', answered: 'done', broke: 'needs', fresh: 'working', busy: 'working', error: 'needs', stopped: 'needs', review: 'review', steps: 'needs', driver: 'done', own: 'done', paid: 'done', ancient: undefined };
   assert.deepStrictEqual(Object.fromEntries(Object.keys(expected).map(id => [id, column(id)])), expected);
   assert.strictEqual(card('asks').why, 'Should the button be red?');
   assert.strictEqual(card('steps').why, 'Stopped with 2 of 3 steps open');  // only posted messages count in a thread
@@ -63,12 +72,16 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   assert.deepStrictEqual(card('driver').agents.map(a => a.title), ['Review child']);
   assert.deepStrictEqual([card('bot').automated, card('lonely').automated, card('own').automated, data.automated], [true, true, false, 2]);
   const plan = data.cards.find(c => c.kind === 'plan');
-  assert.deepStrictEqual(plan.items.map(i => i.text), ['Sell tea and coffee', 'Open a door']);
+  assert.deepStrictEqual(plan.items.map(i => [i.group, i.text, i.done]), [['Tasks', 'T1 Shared base', true], ['Tasks', 'T2 Checkout', false], ['Next', 'Sell tea and coffee', false], ['Next', 'Open a door', false]]);
+  // 100k + 100k + 50k output tokens at $20 a million; a repeated line counts once.
+  assert.deepStrictEqual([card('paid').cost.toFixed(2), card('paid').agents[0].cost.toFixed(2), Math.round(card('paid').worked / MIN)], ['5.00', '1.00', 3]);
+  assert.strictEqual(card('child'), undefined);
+  assert.strictEqual(card('driver').agents[0].cost.toFixed(2), '2.00');
 
   // A moved card stays until its session does something new, also after a restart.
-  board.move('done', 'review'); board.tick(plan.items[0].key, true);
+  board.move('done', 'review'); board.tick(plan.items[2].key, true);
   data = await new Board(options).read(7);
-  assert.deepStrictEqual([column('done'), data.cards.find(c => c.kind === 'plan').items[0].done], ['review', true]);
+  assert.deepStrictEqual([column('done'), data.cards.find(c => c.kind === 'plan').items[2].done], ['review', true]);
   session('done', [user('One more thing', { timestamp: new Date(Date.now() + 1000).toISOString() }), reply('Ready.', 'end_turn', { timestamp: new Date(Date.now() + 2000).toISOString() })], 0);
   data = await board.read(7);
   assert.strictEqual(column('done'), 'done');
