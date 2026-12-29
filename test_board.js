@@ -39,6 +39,8 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   session('paid', [user('Go', { timestamp: stamp(60 * MIN) }), paid('m1', 1e5, 58 * MIN), paid('m1', 1e5, 58 * MIN), user('More', { timestamp: stamp(53 * MIN) }), paid('m2', 1e5, 52 * MIN, 'tool_use'), paid('m3', 0, 32 * MIN)]);
   save('.claude/projects/p/paid/subagents/agent-1.meta.json', JSON.stringify({ description: 'Helper', finished: true }));
   save('.claude/projects/p/paid/subagents/agent-1.jsonl', rows([paid('s1', 5e4, 55 * MIN)]));
+  session('crew', [user('Build the shop'), reply('Two tasks are ready.')]);
+  save('.candy-skills/tasks/crew.jsonl', rows([['T1', 'build'], ['T1', 'checks', 'fail'], ['T1', 'build'], ['T1', 'checks', 'pass'], ['T1', 'review', 'pass'], ['T2', 'build'], ['T1', 'done'], ['T2', 'checks', 'fail']].map(([task, stage, result = '']) => ({ at: 1, task, stage, result }))));
   save('shop/docs/tasks.md', '# Tasks\n\n## T1 Shared base\nNeeds: nothing\nStatus: done\n\n## T2 Checkout\nNeeds: T1\n');
   session('ancient', [user('Old work'), reply('Done.')], 20 * 864e5);
   save('.claude/sessions/1.json', JSON.stringify({ pid: process.pid, sessionId: 'busy', status: 'busy' }));
@@ -62,7 +64,7 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   await new Promise(setImmediate);
   let data = await board.read(7);
   const card = id => data.cards.find(c => c.id === id), column = id => card(id) && card(id).column;
-  const expected = { done: 'done', asks: 'needs', 'old-question': 'done', 'tool-ask': 'needs', answered: 'done', broke: 'needs', fresh: 'working', busy: 'working', error: 'needs', stopped: 'needs', review: 'review', steps: 'needs', driver: 'done', own: 'done', paid: 'done', ancient: undefined };
+  const expected = { done: 'done', asks: 'needs', 'old-question': 'done', 'tool-ask': 'needs', answered: 'done', broke: 'needs', fresh: 'working', busy: 'working', error: 'needs', stopped: 'needs', review: 'review', steps: 'needs', driver: 'done', own: 'done', paid: 'done', crew: 'needs', ancient: undefined };
   assert.deepStrictEqual(Object.fromEntries(Object.keys(expected).map(id => [id, column(id)])), expected);
   assert.strictEqual(card('asks').why, 'Should the button be red?');
   assert.strictEqual(card('steps').why, 'Stopped with 2 of 3 steps open');  // only posted messages count in a thread
@@ -75,6 +77,10 @@ const request = (port, options, body) => new Promise((resolve, reject) => {
   assert.deepStrictEqual(plan.items.map(i => [i.group, i.text, i.done]), [['Tasks', 'T1 Shared base', true], ['Tasks', 'T2 Checkout', false], ['Next', 'Sell tea and coffee', false], ['Next', 'Open a door', false]]);
   // 100k + 100k + 50k output tokens at $20 a million; a repeated line counts once.
   assert.deepStrictEqual([card('paid').cost.toFixed(2), card('paid').agents[0].cost.toFixed(2), Math.round(card('paid').worked / MIN)], ['5.00', '1.00', 3]);
+  assert.deepStrictEqual(card('crew').tasks, [
+    { text: 'T1', stage: 'done', rounds: [{ checks: 'fail', review: '' }, { checks: 'pass', review: 'pass' }] },
+    { text: 'T2', stage: 'checks', rounds: [{ checks: 'fail', review: '' }] }]);
+  assert.strictEqual(card('crew').why, 'Stopped with 1 of 2 tasks open');
   assert.strictEqual(card('child'), undefined);
   assert.strictEqual(card('driver').agents[0].cost.toFixed(2), '2.00');
 

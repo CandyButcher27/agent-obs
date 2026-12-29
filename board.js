@@ -141,6 +141,18 @@ function readTasks(file) {
   return tasks;
 }
 
+// Where each task of an /orchestrate run stands. candy-skills notes one line per step in ~/.candy-skills/tasks/<session>.jsonl.
+function readMark(tasks, line) {
+  let row;
+  try { row = JSON.parse(line.toString('utf8')); } catch { return; }
+  if (typeof row.task !== 'string' || !row.task) return;
+  let task = tasks.get(row.task);
+  if (!task) tasks.set(row.task, task = { text: clean(row.task, 200), stage: 'build', rounds: [] });
+  if (row.stage === 'build' || !task.rounds.length) task.rounds.push({ checks: '', review: '' });
+  if (row.stage === 'checks' || row.stage === 'review') task.rounds[task.rounds.length - 1][row.stage] = row.result === 'pass' ? 'pass' : 'fail';
+  if (['build', 'checks', 'review', 'done', 'stopped'].includes(row.stage)) task.stage = row.stage;
+}
+
 // The planned work of a project: "Next" and "Open threads" in the mimi/STATE.md that its agents keep.
 function readPlan(file) {
   const next = [], threads = [];
@@ -245,7 +257,14 @@ class Board {
     });
   }
 
-  stateOf(s, proc, prs) {
+  tasksOf(s) {
+    s.marks ||= { file: path.join(this.home, '.candy-skills', 'tasks', s.id + '.jsonl'), pos: 0, tasks: new Map() };
+    const changed = mtime(s.marks.file);
+    if (changed && changed !== s.marks.changed) { s.marks.changed = changed; readNew(s.marks, line => readMark(s.marks.tasks, line)); }
+    return [...s.marks.tasks.values()];
+  }
+
+  stateOf(s, proc, prs, tasks) {
     const ask = [...s.asks.values()].pop();
     if (ask) return ['needs', ask];
     const status = proc && proc.status;
@@ -255,6 +274,8 @@ class Board {
     if (s.open && !proc) return this.now() - s.changed < 2 * 60e3 ? ['working', ''] : ['needs', 'Broke off in the middle'];
     const question = endQuestion(s.said), left = s.checklist ? s.checklist.steps.filter(x => x.state !== 'done').length : 0;
     if (question) return ['needs', question];
+    const open = tasks.filter(t => t.stage !== 'done').length;
+    if (open) return ['needs', `Stopped with ${open} of ${tasks.length} tasks open`];
     if (left) return ['needs', `Stopped with ${left} of ${s.checklist.steps.length} steps open`];
     if (prs.some(p => p.state === 'OPEN')) return ['review', 'Pull request is open'];
     return ['done', ''];
@@ -300,12 +321,12 @@ class Board {
     for (const s of sessions) {
       const proc = running.get(s.id), folder = s.cwd || '';
       const prs = [...s.prs].map(url => ({ url, name: url.split('/').slice(4, 5) + '#' + url.split('/').pop(), ...this.prs.get(url) }));
-      const [column, why] = this.stateOf(s, proc, prs), hidden = s.automated || (folder && inside(folder, this.temp));
+      const tasks = this.tasksOf(s), [column, why] = this.stateOf(s, proc, prs, tasks), hidden = s.automated || (folder && inside(folder, this.temp));
       if (hidden) automated++;
       const named = proc && proc.name && proc.nameSource !== 'derived' ? proc.name : '';
       cards.push({ id: s.id, kind: 'claude', title: clean(named || s.title || (s.checklist && s.checklist.title) || s.prompt, 120), project: path.basename(folder), folder,
         branch: s.branch === 'HEAD' ? '' : s.branch || '', at: s.at || s.changed, column, why, live: !!proc, automated: !!hidden, prompt: s.prompt || '', last: String(s.last).trim().slice(0, 4000),
-        steps: s.checklist ? s.checklist.steps : [], prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls, cost: s.cost, worked: s.worked, unpriced: !!s.unpriced });
+        steps: s.checklist ? s.checklist.steps : [], tasks, prs, agents: this.agentsOf(s, !!proc), calls: s.codexCalls, cost: s.cost, worked: s.worked, unpriced: !!s.unpriced });
     }
     for (const c of this.codexLogs.values()) {
       if (c.changed < since || !c.id) continue;
@@ -318,7 +339,7 @@ class Board {
       const ask = state === 'done' && !c.exec ? endQuestion(c.last) : '';
       cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: path.basename(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
         column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask,
-        live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], prs: [], agents: [], cost: c.cost, worked: c.worked, unpriced: !!c.unpriced });
+        live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], tasks: [], prs: [], agents: [], cost: c.cost, worked: c.worked, unpriced: !!c.unpriced });
     }
     cards.push(...this.plans());
     for (const card of cards) {

@@ -54,6 +54,12 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, m
 .steps i.working { background: var(--claude); }
 .strip.lit .steps i { background: #cdbb74; }
 .strip.lit .steps i.done { background: var(--ink-soft); }
+.tasks { display: block; font-size: 12px; margin-top: 5px; }
+.task { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+.task b { font-weight: 400; flex: 1 1 110px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task span { color: var(--soft); flex: none; }
+.pass { color: var(--codex) !important; } .fail { color: var(--bad) !important; }
+.strip.lit .task span { color: var(--ink-soft) !important; }
 .claude { color: var(--claude); } .codex { color: var(--codex); }
 .strip.lit .claude, .strip.lit .codex { color: inherit; }
 .more { background: none; border: 1px solid var(--line); border-radius: 3px; min-height: 34px; margin: 4px 0; cursor: pointer; color: var(--soft); }
@@ -113,6 +119,15 @@ const money = c => '$' + c.toFixed(2);
 const spent = ms => { const m = Math.round(ms / 60e3); return m < 1 ? 'under 1m' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; };
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
+// The last result decides the colour, the word says it too.
+function standing(task) {
+  const round = task.rounds[task.rounds.length - 1], n = task.rounds.length > 1 ? `, round ${task.rounds.length}` : '';
+  if (task.stage === 'done') return ['done' + n, 'pass'];
+  if (task.stage === 'stopped') return ['stopped' + n, 'fail'];
+  if (task.stage === 'build') return ['building' + n, ''];
+  return [`${task.stage} ${round[task.stage] === 'pass' ? 'passed' : 'failed'}${n}`, round[task.stage]];
+}
+
 function strip(card) {
   const meta = el('span', { className: 'meta' }), what = el('span', { className: 'what' }, el('span', { className: 'title', textContent: card.title }), meta);
   if (card.kind === 'plan') {
@@ -130,6 +145,12 @@ function strip(card) {
     const step = card.steps.find(s => s.state === 'working');
     const now = card.column === 'needs' ? card.why : card.column === 'working' && step ? step.text : '';
     if (now) what.append(el('span', { className: 'now', textContent: now }));
+    if (card.tasks.length) {
+      const open = card.tasks.filter(t => t.stage !== 'done'), some = (open.length ? open : card.tasks).slice(0, 4);
+      what.append(el('span', { className: 'tasks' }, ...some.map(t => { const [word, tone] = standing(t); return el('span', { className: 'task' }, el('b', { textContent: t.text, title: t.text }), el('span', { className: tone, textContent: word })); })));
+      const more = card.tasks.length - some.length;
+      if (more) what.append(el('span', { className: 'meta', textContent: `${card.tasks.length - open.length} of ${plural(card.tasks.length, 'task')} done` }));
+    }
     if (card.steps.length) {
       const bar = el('span', { className: 'steps', role: 'img' }, ...card.steps.map(s => el('i', { className: s.state })));
       bar.setAttribute('aria-label', `${card.steps.filter(s => s.state === 'done').length} of ${card.steps.length} steps done`);
@@ -195,6 +216,10 @@ function show(id) {
     parts.push(el('p', { className: 'empty', textContent: 'Tasks come from docs/tasks.md. Other ticks are kept on this board only, and the agents rewrite that list at the end of a session.' }));
   } else {
     if (card.last) parts.push(el('h3', { textContent: 'Last message' }), el('div', { className: 'said', textContent: card.last, tabIndex: 0 }));
+    if (card.tasks.length) parts.push(el('h3', { textContent: 'Tasks' }), el('ul', { className: 'rows' }, ...card.tasks.map(t => {
+      const [word, tone] = standing(t), result = v => el('span', { className: v, textContent: v === 'pass' ? 'passed' : v === 'fail' ? 'failed' : 'not run' });
+      return row({ done: 'Done', stopped: 'Stopped' }[t.stage] || 'Working', t.text + (t.stage === 'build' ? ', ' + word : ''), ...t.rounds.map((r, i) => el('div', { className: 'empty' }, `Round ${i + 1}: checks `, result(r.checks), ', review ', result(r.review))));
+    })));
     if (card.steps.length) parts.push(el('h3', { textContent: 'Steps' }), el('ul', { className: 'rows' }, ...card.steps.map(s => row({ done: 'Done', working: 'Now', todo: 'To do' }[s.state], s.text))));
     if (card.agents.length) parts.push(el('h3', { textContent: 'Agents' }), el('ul', { className: 'rows' }, ...card.agents.map(a => row({ done: 'Done', working: 'Working', stopped: 'Stopped' }[a.state] || a.state,
       a.title + ' ', el('span', { className: a.kind, textContent: [a.kind === 'codex' ? 'Codex' : 'Claude', a.model].filter(Boolean).join(' ') }), `, ${age(a.at)}${a.cost >= .005 ? ', ' + money(a.cost) : ''}`))));

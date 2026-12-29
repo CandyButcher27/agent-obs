@@ -173,6 +173,7 @@ If you use `/resume` in the Claude pane, the live view moves to that session.
 
 The columns come from the logs, so a card can be wrong. Drag it, or open it and choose a column. It stays there until its session goes on or its plan changes.
 
+- Tasks of an `/orchestrate` run ([candy-skills](https://github.com/CandyButcher27/candy-skills) 1.5 or newer) show their stage, and for each round whether checks and review passed.
 - The board only shows work. It does not start, stop or change a session.
 - Runs without a person, such as `claude -p` and `codex exec`, are hidden behind "Automated runs". Codex runs that Claude started a moment before are agents in Claude's card.
 - Cloud sessions leave no log here, so they are missing. So are Gemini runs.
