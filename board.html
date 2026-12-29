@@ -99,7 +99,7 @@ const COLUMNS = [['planned', 'Planned', 'Nothing planned.'], ['working', 'Workin
   ['review', 'In review', 'No open pull request.'], ['done', 'Done', 'Nothing finished.']];
 const AUTO = '/automated';  // no folder name holds a slash
 const $ = id => document.getElementById(id), params = new URLSearchParams(location.search), shown = {};
-let data = null, drawn = '', dragging = null, openId = null, openCard = '', wanted = params.get('project') || '', timer = 0, asked = 0;
+let data = null, drawn = '', dragging = null, pressed = false, openId = null, openCard = '', wanted = params.get('project') || '', timer = 0, asked = 0;
 
 // Text from the logs only ever becomes text nodes, never HTML.
 function el(tag, props = {}, ...children) {
@@ -173,7 +173,7 @@ function drawProjects() {
 }
 
 function draw() {
-  if (!data || dragging) return;
+  if (!data || dragging || pressed) return;
   const name = $('project').value;
   $('projects').hidden = !!name; $('board').hidden = !name;
   $('name').textContent = name === AUTO ? 'Automated runs' : name || 'obs board';
@@ -295,6 +295,9 @@ addEventListener('popstate', () => { const p = new URLSearchParams(location.sear
 $('days').addEventListener('input', () => { remember(); $('summary').textContent = 'Reading the logs…'; load(); });
 $('details').addEventListener('close', () => { openId = null; });
 $('details').addEventListener('click', e => { if (e.target === $('details')) $('details').close(); });
+// A refresh between press and release would replace the card and lose the click or the drag.
+addEventListener('pointerdown', e => { pressed = !!e.target.closest('.strip'); });
+for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => setTimeout(() => { if (pressed) { pressed = false; draw(); } }));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 load();
 </script>
