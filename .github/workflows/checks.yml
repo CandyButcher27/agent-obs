@@ -17,6 +17,7 @@ jobs:
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File test_obs.ps1
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File test_obs_live.ps1
       - run: node test_statusline.js
+      - run: node test_board.js
   npm:
     runs-on: windows-latest
     timeout-minutes: 10

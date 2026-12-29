@@ -1,5 +1,6 @@
 // obs board: a local web page that sorts agent work into columns. Reads the logs, changes none of them.
-// node board.js [--port 4777] [--no-open]
+// node board.js [--port 4777] [--no-open]   starts it in the background, or finds the one that runs, and opens the page
+// node board.js --serve [--port 4777]       runs it here
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFile, spawn } = require('child_process');
@@ -122,7 +123,12 @@ function readPlan(file) {
   return { next: tidy(next), threads: tidy(threads) };
 }
 
-const asksSomething = text => { const parts = String(text).trim().split(/\n\s*\n/); return /\?(\W|$)/.test((parts.pop() || '').replace(/https?:\S+/g, '')); };
+// The question an answer ends with, or ''. Only the last paragraph counts: a question further up was answered on the way.
+function endQuestion(text) {
+  const end = String(text || '').trim().split(/\n\s*\n/).pop().replace(/\]\([^)]*\)/g, ']').replace(/https?:\S+/g, '').replace(/[*`[\]]/g, '');
+  const questions = end.split(/(?<=[.!?])\s+|\n/).filter(q => /\?\W*$/.test(q));
+  return clean((questions.pop() || '').replace(/^\s*(\d+\.|[-•])\s*/, ''), 180);
+}
 
 class Board {
   constructor({ home = os.homedir(), stateFile, temp = os.tmpdir(), github = askGitHub, now = Date.now } = {}) {
@@ -209,7 +215,9 @@ class Board {
     if (status && status !== 'idle') return ['needs', 'Waits for you'];
     if (s.end) return ['needs', s.end];
     if (s.open && !proc) return this.now() - s.changed < 2 * 60e3 ? ['working', ''] : ['needs', 'Broke off in the middle'];
-    if (asksSomething(s.said)) return ['needs', 'Asks you something'];
+    const question = endQuestion(s.said), left = s.checklist ? s.checklist.steps.filter(x => x.state !== 'done').length : 0;
+    if (question) return ['needs', question];
+    if (left) return ['needs', `Stopped with ${left} of ${s.checklist.steps.length} steps open`];
     if (prs.some(p => p.state === 'OPEN')) return ['review', 'Pull request is open'];
     return ['done', ''];
   }
@@ -269,9 +277,9 @@ class Board {
       if (c.exec) for (const card of cards) for (const t of card.calls || []) if (t <= c.start + 1000 && t >= best) { best = t; owner = card; }
       if (owner) { owner.agents.push({ kind: 'codex', title: clean(c.prompt || 'Codex run'), model: '', at: c.at, state }); continue; }
       if (c.exec) automated++;
-      const ask = state === 'done' && !c.exec && asksSomething(c.last || '');
+      const ask = state === 'done' && !c.exec ? endQuestion(c.last) : '';
       cards.push({ id: c.id, kind: 'codex', title: clean(c.prompt || 'Codex run', 120), project: path.basename(c.cwd || ''), folder: c.cwd || '', branch: c.branch || '', at: c.at,
-        column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask ? 'Asks you something' : '',
+        column: state === 'working' ? 'working' : state === 'stopped' || ask ? 'needs' : 'done', why: state === 'stopped' ? 'Broke off in the middle' : ask,
         live: state === 'working', automated: !!c.exec, prompt: c.prompt || '', last: String(c.last || '').slice(0, 4000), steps: [], prs: [], agents: [] });
     }
     cards.push(...this.plans());
@@ -312,6 +320,7 @@ function askGitHub(urls) {
 
 function serve(board, port) {
   let last = Date.now(), reading = null;
+  const version = mtime(__filename);
   const names = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const server = http.createServer(async (req, res) => {
     const send = (code, body, type = 'application/json') => {
@@ -325,7 +334,12 @@ function serve(board, port) {
       last = Date.now();
       const url = new URL(req.url, `http://${req.headers.host}`);
       if (req.method === 'GET' && url.pathname === '/') return send(200, fs.readFileSync(path.join(__dirname, 'board.html'), 'utf8'), 'text/html');
-      if (req.method === 'GET' && url.pathname === '/api/ping') return send(200, { app: 'obs-board' });
+      if (req.method === 'GET' && url.pathname === '/api/ping') {
+        // After an update the old process makes room for the new one.
+        const old = mtime(__filename) !== version;
+        if (old) res.once('finish', () => process.exit(0));
+        return send(200, { app: 'obs-board', old });
+      }
       if (req.method === 'GET' && url.pathname === '/api/board') {
         const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
         while (reading) await reading.catch(() => { });
@@ -350,16 +364,21 @@ function serve(board, port) {
 async function main(args) {
   const at = args.indexOf('--port'), port = at >= 0 ? Number(args[at + 1]) : 4777, address = `http://127.0.0.1:${port}`;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('--port needs a number from 1 to 65535');
-  const open = () => { if (!args.includes('--no-open')) spawn('cmd', ['/c', 'start', '', address], { windowsHide: true, detached: true, stdio: 'ignore' }).unref(); };
-  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share');
-  try { await serve(new Board({ stateFile: path.join(local, 'obs', 'board.json') }), port); } catch (e) {
-    if (e.code !== 'EADDRINUSE') throw e;
-    const other = await fetch(address + '/api/ping').then(r => r.json()).catch(() => ({}));
-    if (other.app !== 'obs-board') throw new Error(`Port ${port} is used by another program. Try: obs board --port ${port + 1}`);
+  if (args.includes('--serve')) {
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share');
+    await serve(new Board({ stateFile: path.join(local, 'obs', 'board.json') }), port);
+    return console.log(address);
   }
+  const ping = () => fetch(address + '/api/ping', { signal: AbortSignal.timeout(2000) }).then(r => r.json()).catch(() => null);
+  let running = await ping();
+  if (!running || running.old) {
+    spawn(process.execPath, [__filename, '--serve', '--port', String(port)], { detached: true, windowsHide: true, stdio: 'ignore' }).unref();
+    for (let i = 0; i < 40 && (!running || running.old); i++) { await new Promise(r => setTimeout(r, 150)); running = await ping(); }
+  }
+  if (!running || running.app !== 'obs-board') throw new Error(`The board could not start. If another program uses port ${port}, try: obs board --port ${port + 1}`);
   console.log(address);
-  open();
+  if (!args.includes('--no-open')) spawn('cmd', ['/c', 'start', '', address], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exit(1); });
-module.exports = { Board, serve, asksSomething, readPlan };
+module.exports = { Board, serve, endQuestion, readPlan };
